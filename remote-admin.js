@@ -1,4 +1,5 @@
 import net from "net";
+import "../../config/env-loader.js";
 import readline from "readline";
 import moment from "moment";
 import tls from "tls";
