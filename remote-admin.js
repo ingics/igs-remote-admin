@@ -4,6 +4,9 @@ import readline from "readline";
 import moment from "moment";
 import tls from "tls";
 import fs from "fs";
+import { StringDecoder } from "string_decoder";
+import path from "path";
+import { fileURLToPath } from "url";
 
 /*
  * Remote Server Guest - BLE Gateway Test Lab
@@ -16,6 +19,25 @@ import fs from "fs";
 
 // Configuration
 const VERSION = "1.0.0";
+
+// Guard against Bun node:net throwing uncaught EPIPE/ECONNRESET from onReadEnd/_writeGeneric on abrupt remote disconnect
+process.on("uncaughtException", (err) => {
+  if (err && (err.code === "EPIPE" || err.code === "ECONNRESET")) {
+    console.error("[NET IGNORED]", err.code, err.message);
+    return;
+  }
+  console.error("[FATAL] Uncaught Exception:", err);
+  process.exit(1);
+});
+
+function loadTlsFile(filePath, label) {
+  try {
+    return fs.readFileSync(filePath);
+  } catch (e) {
+    console.error(`Failed to load server ${label}:`, e.message);
+    process.exit(1);
+  }
+}
 
 const CONFIG = {
   PORTS: {
@@ -43,22 +65,8 @@ const CONFIG = {
     CLOSE: "close",
   },
   TLS: {
-    key: (() => {
-      try {
-        return fs.readFileSync(process.env.TLS_KEY_PATH || "./tls/server.key");
-      } catch (e) {
-        console.error("Failed to load server key:", e.message);
-        process.exit(1);
-      }
-    })(),
-    cert: (() => {
-      try {
-        return fs.readFileSync(process.env.TLS_CERT_PATH || "./tls/server.crt");
-      } catch (e) {
-        console.error("Failed to load server cert:", e.message);
-        process.exit(1);
-      }
-    })(),
+    key: loadTlsFile(process.env.TLS_KEY_PATH || "./tls/server.key", "key"),
+    cert: loadTlsFile(process.env.TLS_CERT_PATH || "./tls/server.crt", "cert"),
   },
   LOG_PREFIX: {
     CONN: "[CONN]",
@@ -84,14 +92,24 @@ const CONFIG = {
   },
   COMMANDS: {
     // Command patterns (all case-insensitive)
-    LS: /^ls\s*(.*)$/i,
-    CMD_MAC:
-      /^cmd\s+((?:[0-9a-fA-F]{2}[:-]?){5}[0-9a-fA-F]{2}(?:(?:,)(?:[0-9a-fA-F]{2}[:-]?){5}[0-9a-fA-F]{2})*)\s+(.+)$/i,
-    CMD_ID: /^cmd\s+([0-9A-Fa-f,]+)\s+(.+)/i,
+    LS: /^ls(?:\s+(.*))?$/i,
+    CMD: /^cmd\s+(\S+)\s+(.+)$/i,
+    MAC_TARGET:
+      /^(?:(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12})$/,
+    ID_TARGET: /^(?:0[xX][0-9a-fA-F]+|[0-9a-fA-F]+)$/,
     CMDALL: /^cmdall\s+(.+)$/i,
-    DROP: /^drop\s+([0-9A-Fa-f]+)$/i,
+    DROP: /^drop\s+((?:0x)?[0-9a-f]+)$/i,
   },
 };
+
+const DEVICE_MAC_PATTERN = /([0-9A-Fa-f]{2}[:]?){5}([0-9A-Fa-f]{2})/;
+const DEVICE_FIELD_PATTERNS = [
+  ["fwVer", /FIRMWARE_VERSION=(.+)/],
+  ["bleMac", /BLE_MAC=(.+)/],
+  ["wifiMac", /WIFI_MAC=(.+)/],
+  ["wlanFwVer", /WLAN_VERSION=(.+)/],
+  ["trace", /^TRACE=(.+)/],
+];
 
 // Global state management
 const state = {
@@ -102,22 +120,119 @@ const state = {
 
 // --- Helper Functions ---
 
+function removeAdmin(admin) {
+  admin.status = CONFIG.STATUS.CLOSE;
+  state.admins.delete(admin);
+}
+
+function isSocketWritable(socket) {
+  return Boolean(
+    socket && !socket.destroyed && socket.writable && !socket.writableEnded,
+  );
+}
+
+function safeWrite(socket, data, onError) {
+  if (!isSocketWritable(socket)) {
+    return false;
+  }
+  try {
+    socket.write(data, (err) => {
+      if (err && onError) {
+        onError(err);
+      }
+    });
+    return true;
+  } catch (error) {
+    if (onError) {
+      onError(error);
+    }
+    return false;
+  }
+}
+
+// Buffer TCP stream and split by newline instead of readline to avoid Bun EPIPE/ECONNRESET on abrupt remote disconnect
+function createLineBuffer(
+  onLine,
+  { maxBytes = 65536, onOverflow, onError } = {},
+) {
+  const decoder = new StringDecoder("utf8");
+  let buffer = "";
+  let discarding = false;
+  let stopped = false;
+
+  const isOversized = (str) => Buffer.byteLength(str, "utf8") > maxBytes;
+
+  const triggerOverflow = (terminated) => {
+    buffer = "";
+    const shouldStop = onOverflow ? onOverflow(maxBytes) === true : false;
+    stopped = shouldStop;
+    discarding = !shouldStop && !terminated;
+    return shouldStop;
+  };
+
+  const emitLine = (rawLine) => {
+    const line = rawLine.replace(/\r$/, "");
+    if (isOversized(line)) {
+      triggerOverflow(true);
+      return;
+    }
+    try {
+      onLine(line);
+    } catch (error) {
+      if (onError) onError(error);
+      else console.error("Line handler error:", error);
+    }
+  };
+
+  const drain = () => {
+    while (!stopped) {
+      const idx = buffer.indexOf("\n");
+      if (idx === -1) {
+        if (!discarding && isOversized(buffer)) triggerOverflow(false);
+        break;
+      }
+      const chunk = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 1);
+      if (discarding) discarding = false;
+      else emitLine(chunk);
+    }
+  };
+
+  return {
+    feed(chunk) {
+      if (stopped || !chunk) return;
+      buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
+      drain();
+    },
+    flush() {
+      if (stopped) return;
+      buffer += decoder.end();
+      drain();
+      if (!stopped && !discarding && buffer) emitLine(buffer);
+      buffer = "";
+    },
+  };
+}
+
 // Send message to all connected admins
 function logToAdmins(message) {
   const timestamp = `[${moment().format()}]`;
   const fullMessage = `${timestamp}${message}`;
   console.log(fullMessage); // Local output
 
-  state.admins.forEach((admin) => {
-    try {
-      // Check if socket is writable before attempting write
-      if (admin.socket && admin.socket.writable) {
-        admin.socket.write(fullMessage + "\n");
-      }
-    } catch (error) {
-      console.error("Admin write error:", error.message);
+  for (const admin of [...state.admins]) {
+    const ok = safeWrite(admin.socket, fullMessage + "\n", (err) => {
+      console.error("Admin write error:", err.code || err.message, admin.addr);
+      removeAdmin(admin);
+    });
+    if (!ok) {
+      removeAdmin(admin);
     }
-  });
+  }
+}
+
+function normalizeMac(mac) {
+  return mac.replace(/[:-]/g, "").toUpperCase();
 }
 
 // Find session by ID
@@ -127,8 +242,12 @@ function findSessionById(id) {
 
 // Find session by MAC address
 function findSessionByMac(mac) {
+  const normalizedTarget = normalizeMac(mac);
   for (const session of state.sessions.values()) {
-    if (session.mac === mac) {
+    if (
+      session.mac !== CONFIG.SESSION_DEFAULTS.MAC &&
+      normalizeMac(session.mac) === normalizedTarget
+    ) {
       return session;
     }
   }
@@ -137,9 +256,13 @@ function findSessionByMac(mac) {
 
 // Parse ID from string - supports both decimal and hexadecimal
 function parseId(idStr) {
-  // Auto-detect: if starts with '0x' or contains A-F, use hex base
-  const isHex = idStr.startsWith('0x') || /[A-Fa-f]/.test(idStr);
-  return parseInt(idStr, isHex ? 16 : 10);
+  const trimmed = idStr.trim();
+  if (!CONFIG.COMMANDS.ID_TARGET.test(trimmed)) {
+    return NaN;
+  }
+  // Auto-detect: if starts with '0x'/'0X' or contains A-F, use hex base
+  const isHex = /^0[xX]/.test(trimmed) || /[A-Fa-f]/.test(trimmed);
+  return parseInt(trimmed, isHex ? 16 : 10);
 }
 
 // Format uptime duration
@@ -163,95 +286,15 @@ function handleRemoteConnection(socket) {
     mac: CONFIG.SESSION_DEFAULTS.MAC,
     trace: CONFIG.SESSION_DEFAULTS.TRACE,
     fwVer: CONFIG.SESSION_DEFAULTS.FW_VER,
+    bleMac: CONFIG.SESSION_DEFAULTS.BLE_MAC,
+    wifiMac: CONFIG.SESSION_DEFAULTS.WIFI_MAC,
+    wlanFwVer: CONFIG.SESSION_DEFAULTS.WLAN_FW_VER,
     addr: socket.remoteAddress,
-    socket: socket,
+    socket,
     start: moment(),
-    // Additional properties extracted later - matches remote-server.js
-    bleMac: "NA",
-    wlanFwVer: "NA",
   };
 
-  state.sessions.set(sessionId, session);
-  logToAdmins(`${CONFIG.LOG_PREFIX.CONN} ID:${sessionId} ${session.addr}`);
-
-  // Set login validation timeout
-  const validationTimeout = setTimeout(() => {
-    // Check if MAC is still the default 'NA' value
-    if (session.mac === CONFIG.SESSION_DEFAULTS.MAC) {
-      logToAdmins(
-        `${CONFIG.LOG_PREFIX.DEV_NOT_VALID} ${session.addr} ${session.mac}`,
-      );
-      socket.end("Not Valid\n"); // Graceful end first
-      socket.destroy(); // Ensure complete shutdown
-      // No need to remove from sessions here, 'close' event will handle it
-    } else {
-      // MAC already received, SYS might have been sent
-      // socket.write('SYS \n');
-    }
-  }, CONFIG.TIMEOUTS.LOGIN_VALIDATION);
-
-  socket.on("data", (chunk) => {
-    const line = chunk.toString().trim();
-    if (!line) return; // Ignore empty lines
-
-    try {
-      logToAdmins(
-        `${CONFIG.LOG_PREFIX.MSG_LINE}[${session.id}][${session.token}] ${line}`,
-      );
-
-      // Define regex patterns
-      const patterns = {
-        // MAC address regex - matches with or without colons
-        mac: /([0-9A-Fa-f]{2}[:]?){5}([0-9A-Fa-f]{2})/,
-        firmwareVersion: /FIRMWARE_VERSION=(.+)/,
-        bleMac: /BLE_MAC=(.+)/,
-        wifiMac: /WIFI_MAC=(.+)/,
-        wlanFwVer: /WLAN_VERSION=(.+)/,
-        trace: /^TRACE=(.+)/,
-      };
-
-      // Check for MAC address first
-      let match = line.match(patterns.mac);
-      if (match && session.mac === CONFIG.SESSION_DEFAULTS.MAC) {
-        // Only update if not already set
-        session.mac = match[0];
-        session.token = match[0].replace(/:/g, "");
-        logToAdmins(`${CONFIG.LOG_PREFIX.MAC} ${session.mac} ${session.addr}`);
-        // Send required responses upon successful identification
-        socket.write("SYS \n");
-        socket.write("SYS DBG \n");
-        // Clear validation timeout since MAC received
-        clearTimeout(validationTimeout);
-      }
-
-      // Check for other device info (excluding mac)
-      for (const [key, pattern] of Object.entries(patterns)) {
-        if (key === "mac") continue; // Already handled
-
-        match = line.match(pattern);
-        if (match) {
-            // Map property names to match remote-server.js
-            const sessionKey =
-              key === "firmwareVersion"
-                ? "fwVer"
-                : key === "bleMac"
-                  ? "bleMac"
-                  : key === "wifiMac"
-                    ? "wifiMac"
-                    : key === "wlanFwVer"
-                      ? "wlanFwVer"
-                      : key === "trace"
-                        ? "trace"
-                        : key;
-          session[sessionKey] = match[1];
-        }
-      }
-    } catch (error) {
-      console.error(`Data processing error for session ${session.id}:`, error);
-    }
-  });
-
-  // Connection event handlers
+  // Register error listener first to avoid uncaught errors if the socket disconnects abruptly after being added to sessions
   socket.on("error", (e) => {
     logToAdmins(
       `${CONFIG.LOG_PREFIX.ERROR} ID:${session.id} ${e} ${session.mac} ${session.addr}`,
@@ -259,6 +302,66 @@ function handleRemoteConnection(socket) {
     // 'close' usually emitted after 'error'
   });
 
+  state.sessions.set(sessionId, session);
+  logToAdmins(`${CONFIG.LOG_PREFIX.CONN} ID:${sessionId} ${session.addr}`);
+
+  // Set login validation timeout
+  const validationTimeout = setTimeout(() => {
+    if (session.mac === CONFIG.SESSION_DEFAULTS.MAC) {
+      logToAdmins(
+        `${CONFIG.LOG_PREFIX.DEV_NOT_VALID} ${session.addr} ${session.mac}`,
+      );
+      socket.end("Not Valid\n"); // Graceful end first
+      socket.destroy(); // Ensure complete shutdown
+    }
+  }, CONFIG.TIMEOUTS.LOGIN_VALIDATION);
+
+  const onDeviceWriteError = (err) => {
+    logToAdmins(
+      `${CONFIG.LOG_PREFIX.ERROR} ID:${session.id} Write failed (${err.code || err.message}) ${session.mac} ${session.addr}`,
+    );
+  };
+
+  const handleRemoteLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line) return;
+
+    logToAdmins(
+      `${CONFIG.LOG_PREFIX.MSG_LINE}[${session.id}][${session.token}] ${line}`,
+    );
+
+    const macMatch = line.match(DEVICE_MAC_PATTERN);
+    if (macMatch && session.mac === CONFIG.SESSION_DEFAULTS.MAC) {
+      session.mac = macMatch[0];
+      session.token = normalizeMac(macMatch[0]);
+      logToAdmins(`${CONFIG.LOG_PREFIX.MAC} ${session.mac} ${session.addr}`);
+      safeWrite(socket, "SYS \n", onDeviceWriteError);
+      safeWrite(socket, "SYS DBG \n", onDeviceWriteError);
+      clearTimeout(validationTimeout);
+    }
+
+    for (const [sessionKey, pattern] of DEVICE_FIELD_PATTERNS) {
+      const match = line.match(pattern);
+      if (match) session[sessionKey] = match[1];
+    }
+  };
+
+  const remoteLineBuffer = createLineBuffer(handleRemoteLine, {
+    onOverflow(maxBytes) {
+      logToAdmins(
+        `${CONFIG.LOG_PREFIX.ERROR} ID:${session.id} [LINE BUFFER OVERFLOW] exceeded ${maxBytes} bytes, closing connection ${session.addr}`,
+      );
+      socket.destroy();
+      return true;
+    },
+    onError(error) {
+      console.error(`Data processing error for session ${session.id}:`, error);
+    },
+  });
+
+  socket.on("data", (chunk) => remoteLineBuffer.feed(chunk));
+
+  // Connection event handlers
   socket.on("close", (hadError) => {
     clearTimeout(validationTimeout); // Clean up timeout to ensure cleanup
     session.status = CONFIG.STATUS.CLOSE;
@@ -274,6 +377,7 @@ function handleRemoteConnection(socket) {
   });
 
   socket.on("end", () => {
+    remoteLineBuffer.flush();
     // Peer closed connection gracefully
     logToAdmins(`${CONFIG.LOG_PREFIX.END} ID:${session.id} ${session.mac} ${session.addr}`);
     // 'close' will be emitted after 'end'
@@ -291,235 +395,245 @@ function handleAdminConnection(socket) {
     status: CONFIG.STATUS.CONNECT,
   };
 
+  // Register error listener first to avoid uncaught write EPIPE if the socket disconnects abruptly after being added to state.admins
+  socket.on("error", (e) => {
+    removeAdmin(admin);
+    console.error(`${CONFIG.LOG_PREFIX.ADMIN_ERROR} ${e} ${admin.addr}`);
+  });
+
   state.admins.add(admin);
   logToAdmins(`${CONFIG.LOG_PREFIX.ADMIN_CONN} ${admin.addr}`);
 
-  const rl = readline.createInterface({
-    input: socket,
-    output: socket,
-    terminal: false, // Important for network streams
-  });
+  const adminLineBuffer = createLineBuffer(
+    (line) => {
+      const trimmedLine = line.trim();
+      if (trimmedLine) {
+        logToAdmins(`${CONFIG.LOG_PREFIX.ADMIN_CMD} ${trimmedLine}`);
+        processAdminCommand(trimmedLine);
+      }
+    },
+    {
+      onOverflow(maxBytes) {
+        logToAdmins(
+          `${CONFIG.LOG_PREFIX.ADMIN_ERROR} [LINE BUFFER OVERFLOW] exceeded ${maxBytes} bytes, closing connection ${admin.addr}`,
+        );
+        removeAdmin(admin);
+        socket.destroy();
+        return true;
+      },
+      onError(error) {
+        console.error(`Admin command processing error (${admin.addr}):`, error);
+      },
+    },
+  );
 
-  rl.on("line", (line) => {
-    const trimmedLine = line.trim();
-    if (trimmedLine) {
-      logToAdmins(`${CONFIG.LOG_PREFIX.ADMIN_CMD} ${trimmedLine}`);
-      processAdminCommand(trimmedLine);
-    }
-  });
+  socket.on("data", (chunk) => adminLineBuffer.feed(chunk));
 
   // Admin connection event handlers
-  socket.on("error", (e) => {
-    console.error(`${CONFIG.LOG_PREFIX.ADMIN_ERROR} ${e} ${admin.addr}`);
-    // 'close' usually follows
-  });
-
   socket.on("close", (hadError) => {
-    admin.status = CONFIG.STATUS.CLOSE;
-    state.admins.delete(admin); // Remove from Set
-    rl.close(); // Explicitly close readline interface
+    removeAdmin(admin);
     logToAdmins(`${CONFIG.LOG_PREFIX.ADMIN_CLOSE} ${admin.addr}`);
   });
 
   socket.on("timeout", () => {
+    removeAdmin(admin);
     logToAdmins(`${CONFIG.LOG_PREFIX.ADMIN_TIMEOUT} ${admin.addr}`);
     socket.end("Admin Idle Timeout\n");
     socket.destroy();
   });
 
   socket.on("end", () => {
+    adminLineBuffer.flush();
+    removeAdmin(admin);
     logToAdmins(`${CONFIG.LOG_PREFIX.ADMIN_END} ${admin.addr}`);
-    // 'close' follows
+  });
+}
+
+function resolveCmdTarget(target) {
+  if (CONFIG.COMMANDS.MAC_TARGET.test(target)) {
+    return { label: `MAC ${target}`, session: findSessionByMac(target) };
+  }
+  if (CONFIG.COMMANDS.ID_TARGET.test(target)) {
+    const id = parseId(target);
+    return { label: `ID ${id}`, session: findSessionById(id) };
+  }
+  return null;
+}
+
+function sendCommandToTarget(target, cmd) {
+  const resolved = resolveCmdTarget(target);
+  if (!resolved) {
+    logToAdmins(`${CONFIG.LOG_PREFIX.CMD_ERROR} Invalid target format: ${target}`);
+    return;
+  }
+  const { label, session } = resolved;
+  if (!session) {
+    logToAdmins(`${CONFIG.LOG_PREFIX.CMD_ERROR} Device ${label} not found.`);
+    return;
+  }
+  if (!isSocketWritable(session.socket)) {
+    logToAdmins(
+      `${CONFIG.LOG_PREFIX.CMD_ERROR} Device ${label} socket not writable.`,
+    );
+    return;
+  }
+  logToAdmins(`${CONFIG.LOG_PREFIX.CMD} ${cmd}`);
+  safeWrite(session.socket, cmd + "\n", (err) => {
+    logToAdmins(
+      `${CONFIG.LOG_PREFIX.CMD_ERROR} Failed to send to ${label}: ${err.code || err.message}`,
+    );
   });
 }
 
 // --- Process Admin Commands ---
 
 function processAdminCommand(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+
   // LS command - List all sessions (case-insensitive)
-  const listMatch = line.match(CONFIG.COMMANDS.LS);
+  const listMatch = trimmed.match(CONFIG.COMMANDS.LS);
   if (listMatch) {
-    const opt = listMatch[1];
+    const opt = (listMatch[1] || "").trim();
     state.sessions.forEach((session) => {
       const uptime = formatUptime(session.start);
       const out = `[SESS][${session.id}][${session.token}] ${uptime} trace: ${session.trace}\t${session.fwVer}\t-- ${session.addr}`;
-
-      if (!opt || out.indexOf(opt) >= 0) {
-        logToAdmins(out);
-      }
+      if (!opt || out.includes(opt)) logToAdmins(out);
     });
     return;
   }
 
-  // CMD by MAC - Send command to device(s) by MAC address (case-insensitive)
-  const cmdByMacMatch = line.match(CONFIG.COMMANDS.CMD_MAC);
-  if (cmdByMacMatch) {
-    const macs = cmdByMacMatch[1].split(",");
-    const cmd = cmdByMacMatch[2];
-
-    macs.forEach((mac) => {
-      mac = mac.trim();
-      const session = findSessionByMac(mac);
-      if (session && session.socket.writable) {
-        logToAdmins(`${CONFIG.LOG_PREFIX.CMD} ${cmd}`);
-        try {
-          session.socket.write(cmd + "\n");
-        } catch (error) {
-          logToAdmins(
-            `${CONFIG.LOG_PREFIX.CMD_ERROR} Failed to send to MAC ${mac}: ${error.message}`,
-          );
-        }
-      } else if (!session) {
-        logToAdmins(
-          `${CONFIG.LOG_PREFIX.CMD_ERROR} Device MAC ${mac} not found.`,
-        );
-      } else {
-        logToAdmins(
-          `${CONFIG.LOG_PREFIX.CMD_ERROR} Device MAC ${mac} socket not writable.`,
-        );
-      }
-    });
-    return;
-  }
-
-  // CMD by ID - Send command to device(s) by ID (supports hexadecimal, case-insensitive)
-  const cmdByIdMatch = line.match(CONFIG.COMMANDS.CMD_ID);
-  if (cmdByIdMatch) {
-    const ids = cmdByIdMatch[1].split(",");
-    const cmd = cmdByIdMatch[2];
-
-    ids.forEach((idStr) => {
-      const id = parseId(idStr);
-      if (isNaN(id)) {
-        logToAdmins(
-          `${CONFIG.LOG_PREFIX.CMD_ERROR} Invalid ID format: ${idStr}`,
-        );
-        return;
-      }
-      const session = findSessionById(id);
-      if (session && session.socket.writable) {
-        logToAdmins(`${CONFIG.LOG_PREFIX.CMD} ${cmd}`);
-        try {
-          session.socket.write(cmd + "\n");
-        } catch (error) {
-          logToAdmins(
-            `${CONFIG.LOG_PREFIX.CMD_ERROR} Failed to send to ID ${id}: ${error.message}`,
-          );
-        }
-      } else if (!session) {
-        logToAdmins(
-          `${CONFIG.LOG_PREFIX.CMD_ERROR} Device ID ${id} not found.`,
-        );
-      } else {
-        logToAdmins(
-          `${CONFIG.LOG_PREFIX.CMD_ERROR} Device ID ${id} socket not writable.`,
-        );
-      }
-    });
+  // CMD - Send command to device(s) by MAC address and/or ID (supports mixed comma-separated targets)
+  const cmdMatch = trimmed.match(CONFIG.COMMANDS.CMD);
+  if (cmdMatch) {
+    const cmd = cmdMatch[2];
+    for (const rawTarget of cmdMatch[1].split(",")) {
+      const target = rawTarget.trim();
+      if (target) sendCommandToTarget(target, cmd);
+    }
     return;
   }
 
   // CMDALL - Send command to all devices (case-insensitive)
-  const cmdAllMatch = line.match(CONFIG.COMMANDS.CMDALL);
+  const cmdAllMatch = trimmed.match(CONFIG.COMMANDS.CMDALL);
   if (cmdAllMatch) {
     const cmd = cmdAllMatch[1];
     state.sessions.forEach((session) => {
-      if (session.socket.writable) {
+      if (!isSocketWritable(session.socket)) return;
+      logToAdmins(
+        `${CONFIG.LOG_PREFIX.CMD} ${session.id} ${session.addr} ${cmd}`,
+      );
+      safeWrite(session.socket, cmd + "\n", (err) => {
         logToAdmins(
-          `${CONFIG.LOG_PREFIX.CMD} ${session.id} ${session.addr} ${cmd}`,
+          `${CONFIG.LOG_PREFIX.CMD_ERROR} Failed to send to ID ${session.id}: ${err.code || err.message}`,
         );
-        try {
-          session.socket.write(cmd + "\n");
-        } catch (error) {
-          console.error("Error sending command:", error.message);
-        }
-      }
+      });
     });
     return;
   }
 
-  // DROP - Drop connection by ID (supports hexadecimal, case-insensitive)
-  const dropMatch = line.match(CONFIG.COMMANDS.DROP);
+  // DROP - Drop connection by ID (supports decimal and hexadecimal, case-insensitive)
+  const dropMatch = trimmed.match(CONFIG.COMMANDS.DROP);
   if (dropMatch) {
-    const idStr = dropMatch[1];
-    const id = parseId(idStr);
-    if (isNaN(id)) {
-      return;
-    }
-    const session = findSessionById(id);
-
+    const id = parseId(dropMatch[1]);
+    const session = !isNaN(id) ? findSessionById(id) : undefined;
     if (session) {
       logToAdmins(`${CONFIG.LOG_PREFIX.DROP} ${id}`);
       session.socket.end("Connection dropped by admin.\n");
       session.socket.destroy();
     }
-    return;
   }
 }
 
 // --- Set up CLI Interface ---
 function setupCliInterface() {
   const rl = readline.createInterface(process.stdin, process.stdout);
-
-  rl.on("line", (line) => {
-    processAdminCommand(line);
-  }).on("close", () => {
-    // process.exit(0);
-  });
+  rl.on("line", processAdminCommand);
 }
 
 // --- Initialize Servers ---
 function initServers() {
-  console.log(`Remote Server Guest v${VERSION}`);
-  console.log("");
+  console.log(`Remote Server Guest v${VERSION}\n`);
 
-  const rcServer = net.createServer(handleRemoteConnection);
-  const adminServer = net.createServer(handleAdminConnection);
-  const rcServerTls = tls.createServer(CONFIG.TLS, handleRemoteConnection);
-  const adminServerTls = tls.createServer(CONFIG.TLS, handleAdminConnection);
+  const serverSpecs = [
+    {
+      name: "RC Server",
+      label: "Remote Control server",
+      port: CONFIG.PORTS.RC,
+      handler: handleRemoteConnection,
+      isTls: false,
+    },
+    {
+      name: "Admin Server",
+      label: "Admin server",
+      port: CONFIG.PORTS.ADMIN,
+      handler: handleAdminConnection,
+      isTls: false,
+    },
+    {
+      name: "RC TLS Server",
+      label: "Remote Control TLS server",
+      port: CONFIG.PORTS.RC_TLS,
+      handler: handleRemoteConnection,
+      isTls: true,
+    },
+    {
+      name: "Admin TLS Server",
+      label: "Admin TLS server",
+      port: CONFIG.PORTS.ADMIN_TLS,
+      handler: handleAdminConnection,
+      isTls: true,
+    },
+  ];
 
-  rcServer.on("error", (err) => {
-    console.error("RC Server Error:", err);
-    // Handle specific errors like EADDRINUSE
-  });
-
-  adminServer.on("error", (err) => {
-    console.error("Admin Server Error:", err);
-  });
-
-  rcServerTls.on("error", (err) => {
-    console.error("RC TLS Server Error:", err);
-  });
-
-  adminServerTls.on("error", (err) => {
-    console.error("Admin TLS Server Error:", err);
-  });
-
-  rcServer.listen(CONFIG.PORTS.RC, () => {
-    console.log(`Remote Control server listening on port ${CONFIG.PORTS.RC}`);
-  });
-
-  adminServer.listen(CONFIG.PORTS.ADMIN, () => {
-    console.log(`Admin server listening on port ${CONFIG.PORTS.ADMIN}`);
-  });
-
-  rcServerTls.listen(CONFIG.PORTS.RC_TLS, () => {
-    console.log(
-      `Remote Control TLS server listening on port ${CONFIG.PORTS.RC_TLS}`,
-    );
-  });
-
-  adminServerTls.listen(CONFIG.PORTS.ADMIN_TLS, () => {
-    console.log(`Admin TLS server listening on port ${CONFIG.PORTS.ADMIN_TLS}`);
-  });
+  for (const { name, label, port, handler, isTls } of serverSpecs) {
+    const server = isTls
+      ? tls.createServer(CONFIG.TLS, handler)
+      : net.createServer(handler);
+    server.on("error", (err) => console.error(`${name} Error:`, err));
+    if (isTls) {
+      server.on("tlsClientError", (_err, tlsSocket) => {
+        if (tlsSocket && !tlsSocket.destroyed) tlsSocket.destroy();
+      });
+    }
+    server.listen(port, () => console.log(`${label} listening on port ${port}`));
+  }
 
   logToAdmins(`${CONFIG.LOG_PREFIX.SERVER_START}`);
-
   console.log(
     `RCPORT: ${CONFIG.PORTS.RC} ADMINPORT: ${CONFIG.PORTS.ADMIN} RCPORT_TLS: ${CONFIG.PORTS.RC_TLS} ADMINPORT_TLS: ${CONFIG.PORTS.ADMIN_TLS}`,
   );
 }
 
+export {
+  CONFIG,
+  state,
+  createLineBuffer,
+  isSocketWritable,
+  safeWrite,
+  normalizeMac,
+  parseId,
+  findSessionById,
+  findSessionByMac,
+  handleRemoteConnection,
+  handleAdminConnection,
+  processAdminCommand,
+};
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return (
+      fs.realpathSync(process.argv[1]) ===
+      fs.realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
 // --- Start the server ---
-initServers(); // Start network servers first
-setupCliInterface(); // Then setup local CLI
+if (isMainModule()) {
+  initServers(); // Start network servers first
+  setupCliInterface(); // Then setup local CLI
+}
