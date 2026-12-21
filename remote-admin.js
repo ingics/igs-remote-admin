@@ -77,6 +77,7 @@ const CONFIG = {
   LOG_PREFIX: {
     CONN: "[CONN]",
     DEV_NOT_VALID: "[DEV NOT VALID]",
+    HTTP_DROP: "[HTTP DROP]",
     MSG_LINE: "[MGS LINE]",
     MAC: "[MAC]",
     ERROR: "[ERROR]",
@@ -112,6 +113,9 @@ const DEVICE_MAC_PATTERN = /([0-9A-Fa-f]{2}[:]?){5}([0-9A-Fa-f]{2})/;
 // Unterminated initial login MAC format (e.g., IGS03 sends 17-char XX:XX:XX:XX:XX:XX or 12-char hex without a newline)
 const UNTERMINATED_LOGIN_MAC_PATTERN =
   /^\s*(?:(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12})\s*$/;
+// Detect HTTP request lines (HTTP/1.0, 1.1, 2.0) sent by scanners to non-HTTP TCP/TLS ports
+const HTTP_REQUEST_LINE_PATTERN =
+  /^(?:GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH|CONNECT|PRI)\s+\S+\s+HTTP\/\d(?:\.\d)?$/i;
 const DEVICE_FIELD_PATTERNS = [
   ["fwVer", /FIRMWARE_VERSION=(.+)/],
   ["bleMac", /BLE_MAC=(.+)/],
@@ -132,6 +136,12 @@ const state = {
 function removeAdmin(admin) {
   admin.status = CONFIG.STATUS.CLOSE;
   state.admins.delete(admin);
+}
+
+function isHttpRequestLine(line) {
+  return (
+    typeof line === "string" && HTTP_REQUEST_LINE_PATTERN.test(line.trim())
+  );
 }
 
 function isSocketWritable(socket) {
@@ -231,6 +241,11 @@ function createLineBuffer(
       buffer += decoder.end();
       drain();
       if (!stopped && !discarding && buffer) emitLine(buffer);
+      buffer = "";
+    },
+    stop() {
+      stopped = true;
+      discarding = false;
       buffer = "";
     },
   };
@@ -348,6 +363,17 @@ function handleRemoteConnection(socket) {
     const line = rawLine.trim();
     if (!line) return;
 
+    // Drop HTTP probes immediately before logging headers or waiting for the 5s login timeout
+    if (session.mac === CONFIG.SESSION_DEFAULTS.MAC && isHttpRequestLine(line)) {
+      remoteLineBuffer.stop();
+      clearTimeout(validationTimeout);
+      logToAdmins(
+        `${CONFIG.LOG_PREFIX.HTTP_DROP} ID:${session.id} ${session.addr} ${line}`,
+      );
+      socket.destroy();
+      return;
+    }
+
     logToAdmins(
       `${CONFIG.LOG_PREFIX.MSG_LINE}[${session.id}][${session.token}] ${line}`,
     );
@@ -434,6 +460,15 @@ function handleAdminConnection(socket) {
     (line) => {
       const trimmedLine = line.trim();
       if (trimmedLine) {
+        if (isHttpRequestLine(trimmedLine)) {
+          adminLineBuffer.stop();
+          removeAdmin(admin);
+          logToAdmins(
+            `${CONFIG.LOG_PREFIX.HTTP_DROP} ADMIN ${admin.addr} ${trimmedLine}`,
+          );
+          socket.destroy();
+          return;
+        }
         logToAdmins(`${CONFIG.LOG_PREFIX.ADMIN_CMD} ${trimmedLine}`);
         processAdminCommand(trimmedLine);
       }
@@ -635,6 +670,7 @@ export {
   CONFIG,
   state,
   createLineBuffer,
+  isHttpRequestLine,
   isSocketWritable,
   safeWrite,
   normalizeMac,
