@@ -1,0 +1,1626 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>iGS03 Remote Control Server — Architecture &amp; Protocol Overview</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --ink-subtle: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+
+      --tcp: #0284c7;
+      --tcp-bg: #e0f2fe;
+      --tcp-border: #7dd3fc;
+
+      --tls: #059669;
+      --tls-bg: #d1fae5;
+      --tls-border: #6ee7b7;
+
+      --cli: #4f46e5;
+      --cli-bg: #e0e7ff;
+      --cli-border: #a5b4fc;
+
+      --warn: #d97706;
+      --warn-bg: #fef3c7;
+      --warn-border: #fcd34d;
+
+      --danger: #dc2626;
+      --danger-bg: #fee2e2;
+      --danger-border: #fca5a5;
+
+      --term-bg: #0b1120;
+      --term-surface: #111a2e;
+      --term-ink: #e2e8f0;
+      --term-muted: #94a3b8;
+
+      --radius: 12px;
+      --radius-sm: 8px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 4px 12px rgba(15, 23, 42, 0.04);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 28px 20px 56px;
+    }
+
+    /* Header */
+    .hero {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      color: #f8fafc;
+      border-radius: 16px;
+      padding: 28px 32px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+      margin-bottom: 24px;
+      position: relative;
+      overflow: hidden;
+    }
+    .hero::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at 90% 15%, rgba(2, 132, 199, 0.25), transparent 45%),
+                  radial-gradient(circle at 70% 90%, rgba(5, 150, 105, 0.18), transparent 40%);
+      pointer-events: none;
+    }
+    .hero-inner { position: relative; z-index: 1; }
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #7dd3fc;
+      background: rgba(2, 132, 199, 0.16);
+      border: 1px solid rgba(125, 211, 252, 0.3);
+      border-radius: 999px;
+      padding: 3px 10px;
+      margin-bottom: 12px;
+    }
+    .hero h1 {
+      margin: 0 0 6px;
+      font-size: clamp(24px, 3.4vw, 34px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      margin: 0 0 18px;
+      color: #cbd5e1;
+      font-size: 15px;
+      max-width: 72ch;
+    }
+    .hero code {
+      font-family: var(--mono);
+      font-size: 0.92em;
+      background: rgba(255, 255, 255, 0.1);
+      padding: 1px 6px;
+      border-radius: 4px;
+      color: #f8fafc;
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .spec-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #e2e8f0;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .dot-tcp { background: #38bdf8; }
+    .dot-tls { background: #34d399; }
+    .dot-warn { background: #fbbf24; }
+    .dot-cli { background: #818cf8; }
+
+    /* Sections */
+    .section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 24px;
+      box-shadow: var(--shadow);
+      margin-bottom: 20px;
+    }
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .section-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .section-sub {
+      font-size: 13px;
+      color: var(--ink-subtle);
+      font-family: var(--mono);
+    }
+
+    /* Channel pills */
+    .channel-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .ch-pill {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-alt);
+      color: var(--ink-muted);
+      font-family: var(--mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      transition: all 0.15s ease;
+    }
+    .ch-pill:hover { border-color: var(--ink-subtle); color: var(--ink); }
+    .ch-pill.active[data-ch="all"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+    .ch-pill.active[data-ch="rc-tcp"] { background: var(--tcp); color: #fff; border-color: var(--tcp); }
+    .ch-pill.active[data-ch="rc-tls"] { background: var(--tls); color: #fff; border-color: var(--tls); }
+    .ch-pill.active[data-ch="admin-tcp"] { background: var(--tcp); color: #fff; border-color: var(--tcp); }
+    .ch-pill.active[data-ch="admin-tls"] { background: var(--tls); color: #fff; border-color: var(--tls); }
+    .ch-pill.active[data-ch="local-cli"] { background: var(--cli); color: #fff; border-color: var(--cli); }
+
+    /* System Diagram SVG */
+    .diagram-wrap {
+      background-color: #fbfdff;
+      background-image: radial-gradient(#cbd5e1 0.8px, transparent 0.8px);
+      background-size: 16px 16px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 12px 10px;
+      margin-bottom: 14px;
+      overflow-x: auto;
+    }
+    #systemDiagram {
+      display: block;
+      min-width: 780px;
+      height: auto;
+      font-family: var(--sans);
+    }
+    #systemDiagram .mono { font-family: var(--mono); }
+    #systemDiagram .svg-node,
+    #systemDiagram .svg-edge {
+      transition: opacity 0.2s ease, stroke-width 0.2s ease;
+    }
+    #systemDiagram .svg-node[data-click-ch] { cursor: pointer; }
+    #systemDiagram .svg-dim { opacity: 0.18; }
+    #systemDiagram .svg-active { opacity: 1; }
+    #systemDiagram .svg-edge.svg-active path,
+    #systemDiagram .svg-edge.svg-active line { stroke-width: 2.8; }
+    .diagram-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--ink-subtle);
+      font-family: var(--mono);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .legend-swatch {
+      width: 18px;
+      height: 3px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+    .legend-swatch.dashed {
+      background: repeating-linear-gradient(90deg, #d97706 0 4px, transparent 4px 7px);
+      height: 2px;
+    }
+
+    /* Architecture 3-col */
+    .arch-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.35fr 1fr;
+      gap: 14px;
+      align-items: stretch;
+    }
+    .arch-col {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: opacity 0.2s ease, border-color 0.2s ease;
+    }
+    .arch-col-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-subtle);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .node-card {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      transition: all 0.18s ease;
+    }
+    .node-card .title {
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 12.5px;
+      margin-bottom: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .node-card .meta {
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+    .port-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+    .tag-tcp { background: var(--tcp-bg); color: #0369a1; border: 1px solid var(--tcp-border); }
+    .tag-tls { background: var(--tls-bg); color: #047857; border: 1px solid var(--tls-border); }
+    .tag-cli { background: var(--cli-bg); color: #3730a3; border: 1px solid var(--cli-border); }
+    .tag-warn { background: var(--warn-bg); color: #92400e; border: 1px solid var(--warn-border); }
+    .tag-danger { background: var(--danger-bg); color: #991b1b; border: 1px solid var(--danger-border); }
+
+    .node-card.dim { opacity: 0.34; }
+    .node-card.highlight-tcp {
+      border-color: var(--tcp);
+      box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.18);
+      background: #f0f9ff;
+    }
+    .node-card.highlight-tls {
+      border-color: var(--tls);
+      box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.18);
+      background: #ecfdf5;
+    }
+    .node-card.highlight-cli {
+      border-color: var(--cli);
+      box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.18);
+      background: #eef2ff;
+    }
+
+    .core-internals {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .core-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      transition: all 0.18s ease;
+    }
+    .core-box code {
+      display: block;
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 11.5px;
+      color: var(--ink);
+      margin-bottom: 2px;
+    }
+    .core-box span { color: var(--ink-subtle); font-size: 11.5px; }
+    .core-box.dim { opacity: 0.34; }
+    .core-box.highlight-tcp { border-color: var(--tcp); background: #f0f9ff; }
+    .core-box.highlight-tls { border-color: var(--tls); background: #ecfdf5; }
+    .core-box.highlight-cli { border-color: var(--cli); background: #eef2ff; }
+
+    .path-detail {
+      margin-top: 12px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--ink);
+      border-radius: 6px;
+      padding: 10px 14px;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+    .path-detail code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--ink);
+      background: #e2e8f0;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    /* Guards strip */
+    .guards-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .guard-card {
+      background: #fffbeb;
+      border: 1px solid var(--warn-border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+    .guard-card .g-title {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: #92400e;
+      margin-bottom: 3px;
+    }
+    .guard-card .g-desc {
+      font-size: 12px;
+      color: #78350f;
+      line-height: 1.4;
+    }
+
+    /* Lifecycle */
+    .lifecycle-track {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 10px;
+      position: relative;
+    }
+    .stage-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--tcp);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .stage-card.s-identify { border-top-color: var(--warn); }
+    .stage-card.s-handshake { border-top-color: var(--tls); }
+    .stage-card.s-telemetry { border-top-color: var(--cli); }
+    .stage-card.s-teardown { border-top-color: var(--danger); }
+    .stage-num {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .stage-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .stage-body {
+      font-size: 12px;
+      color: var(--ink-muted);
+      line-height: 1.45;
+    }
+    .stage-body code {
+      font-family: var(--mono);
+      font-size: 11px;
+      background: #e2e8f0;
+      color: var(--ink);
+      padding: 0 4px;
+      border-radius: 3px;
+      word-break: break-word;
+    }
+    .stage-fail {
+      margin-top: auto;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #991b1b;
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      border-radius: 5px;
+      padding: 4px 6px;
+    }
+    .stage-ok {
+      margin-top: auto;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #065f46;
+      background: var(--tls-bg);
+      border: 1px solid var(--tls-border);
+      border-radius: 5px;
+      padding: 4px 6px;
+    }
+    .telemetry-fields {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      font-size: 12px;
+      color: var(--ink-subtle);
+    }
+    .field-chip {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 2px 8px;
+      color: var(--ink);
+    }
+
+    /* Commands + Simulator */
+    .cmd-layout {
+      display: grid;
+      grid-template-columns: 1fr 1.15fr;
+      gap: 16px;
+      align-items: start;
+    }
+    .cmd-cards {
+      display: grid;
+      gap: 10px;
+    }
+    .cmd-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+    }
+    .cmd-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .cmd-syntax {
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: #0369a1;
+    }
+    .cmd-desc {
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      margin-bottom: 6px;
+    }
+    .cmd-example {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink-subtle);
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 4px 8px;
+    }
+    .parse-note {
+      margin-top: 10px;
+      background: #f0f9ff;
+      border: 1px solid var(--tcp-border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 12px;
+      color: #0c4a6e;
+    }
+    .parse-note code {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      background: rgba(2, 132, 199, 0.12);
+      padding: 1px 4px;
+      border-radius: 3px;
+    }
+
+    /* Terminal Simulator */
+    .terminal {
+      background: var(--term-bg);
+      color: var(--term-ink);
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid #1e293b;
+      display: flex;
+      flex-direction: column;
+    }
+    .term-header {
+      background: var(--term-surface);
+      padding: 9px 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #1e293b;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--term-muted);
+    }
+    .term-dots { display: inline-flex; gap: 6px; align-items: center; margin-right: 8px; }
+    .term-dots span { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    .term-quick {
+      padding: 9px 11px;
+      background: #0f172a;
+      border-bottom: 1px solid #1e293b;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .q-btn {
+      appearance: none;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #cbd5e1;
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .q-btn:hover { background: #334155; color: #fff; border-color: #64748b; }
+    .q-btn.reset { border-color: #7c2d12; color: #fdba74; background: #1c1917; }
+    .q-btn.reset:hover { background: #292524; }
+    .term-out {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      padding: 12px 13px;
+      height: 290px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .log-ts { color: #64748b; }
+    .log-admin { color: #a5b4fc; }
+    .log-sess { color: #38bdf8; }
+    .log-cmd { color: #34d399; }
+    .log-drop { color: #fbbf24; }
+    .log-err { color: #f87171; }
+    .term-input-row {
+      display: flex;
+      align-items: center;
+      border-top: 1px solid #1e293b;
+      background: var(--term-surface);
+      padding: 6px 10px;
+      gap: 8px;
+    }
+    .term-prompt {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #38bdf8;
+      font-weight: 700;
+    }
+    .term-input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: #f8fafc;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      padding: 4px 0;
+    }
+    .term-send {
+      appearance: none;
+      background: var(--tcp);
+      color: #fff;
+      border: none;
+      border-radius: 5px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+    .term-send:hover { background: #0369a1; }
+
+    /* Bottom grid: files + scripts/env */
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 16px;
+    }
+    .file-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .file-table th {
+      text-align: left;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-subtle);
+      border-bottom: 1px solid var(--border);
+      padding: 6px 8px;
+    }
+    .file-table td {
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .file-table tr:last-child td { border-bottom: none; }
+    .file-table code {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .loc {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink-subtle);
+      white-space: nowrap;
+    }
+    .kv-list {
+      display: grid;
+      gap: 8px;
+    }
+    .kv-item {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 11px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+    .kv-item code {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .kv-item span {
+      color: var(--ink-muted);
+      font-size: 12px;
+      text-align: right;
+    }
+    .sub-heading {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-subtle);
+      margin: 12px 0 6px;
+    }
+    .sub-heading:first-child { margin-top: 0; }
+
+    footer {
+      text-align: center;
+      font-size: 12px;
+      color: var(--ink-subtle);
+      font-family: var(--mono);
+      margin-top: 8px;
+    }
+
+    @media (max-width: 980px) {
+      .arch-grid { grid-template-columns: 1fr; }
+      .guards-grid { grid-template-columns: repeat(2, 1fr); }
+      .lifecycle-track { grid-template-columns: 1fr 1fr; }
+      .cmd-layout { grid-template-columns: 1fr; }
+      .bottom-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      .container { padding: 16px 12px 40px; }
+      .hero { padding: 20px; }
+      .section { padding: 16px; }
+      .core-internals { grid-template-columns: 1fr; }
+      .guards-grid { grid-template-columns: 1fr; }
+      .lifecycle-track { grid-template-columns: 1fr; }
+      .kv-item { flex-direction: column; align-items: flex-start; }
+      .kv-item span { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- 1. Header & Key Specs -->
+    <header class="hero">
+      <div class="hero-inner">
+        <div class="hero-eyebrow">ingics-igs-rchost &middot; v1.0.0 &middot; BLE Gateway Test Lab</div>
+        <h1>iGS03 Remote Control Server</h1>
+        <p>
+          Node.js / Bun-safe TCP &amp; TLS multiplexer for managing <code>iGS03</code> remote device connections,
+          live telemetry fan-out, and interactive admin CLI sessions — centered on <code>remote-admin.js</code> (639 LOC).
+        </p>
+        <div class="badge-row">
+          <span class="spec-badge"><span class="dot dot-tcp"></span>4 Ports: 5000 / 5001 / 5040 / 5041</span>
+          <span class="spec-badge"><span class="dot dot-warn"></span>5s Login Validation</span>
+          <span class="spec-badge"><span class="dot dot-warn"></span>120s Keep-Alive</span>
+          <span class="spec-badge"><span class="dot dot-tls"></span>64 KiB Line Buffer</span>
+          <span class="spec-badge"><span class="dot dot-cli"></span>In-Memory Map + Set</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- 2. Interactive Architecture & Port Map -->
+    <section class="section">
+      <div class="section-head">
+        <h2 class="section-title">Interactive Architecture &amp; Port Map</h2>
+        <span class="section-sub">Click a channel to trace its handler &amp; core path</span>
+      </div>
+
+      <div class="channel-bar" role="tablist" aria-label="Connection channels">
+        <button class="ch-pill active" data-ch="all">All Paths</button>
+        <button class="ch-pill" data-ch="rc-tcp"><span class="dot dot-tcp"></span>TCP :5000 (RC)</button>
+        <button class="ch-pill" data-ch="rc-tls"><span class="dot dot-tls"></span>TLS :5040 (RC)</button>
+        <button class="ch-pill" data-ch="admin-tcp"><span class="dot dot-tcp"></span>TCP :5001 (Admin)</button>
+        <button class="ch-pill" data-ch="admin-tls"><span class="dot dot-tls"></span>TLS :5041 (Admin)</button>
+        <button class="ch-pill" data-ch="local-cli"><span class="dot dot-cli"></span>Local stdin (CLI)</button>
+      </div>
+
+      <div class="diagram-wrap">
+        <svg id="systemDiagram" viewBox="0 0 1080 456" width="100%" role="img" aria-label="iGS03 Remote Control Server System Diagram">
+          <defs>
+            <marker id="arrow-tcp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 1 1 L 9 5 L 1 9 z" fill="#0284c7" />
+            </marker>
+            <marker id="arrow-tls" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 1 1 L 9 5 L 1 9 z" fill="#059669" />
+            </marker>
+            <marker id="arrow-cli" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 1 1 L 9 5 L 1 9 z" fill="#4f46e5" />
+            </marker>
+            <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 1 1 L 9 5 L 1 9 z" fill="#475569" />
+            </marker>
+            <marker id="arrow-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 1 1 L 9 5 L 1 9 z" fill="#d97706" />
+            </marker>
+          </defs>
+
+          <!-- Zone Labels -->
+          <text x="12" y="24" font-size="11" font-weight="700" fill="#64748b" letter-spacing="0.8">iGS03 DEVICES</text>
+          <text x="1068" y="24" font-size="11" font-weight="700" fill="#64748b" letter-spacing="0.8" text-anchor="end">ADMIN CLIENTS &amp; OPERATOR</text>
+
+          <!-- Process Boundary: remote-admin.js -->
+          <rect x="250" y="34" width="580" height="408" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 4" />
+          <text x="268" y="55" font-size="12" font-weight="700" fill="#0f172a" class="mono">remote-admin.js</text>
+          <text x="383" y="55" font-size="11" fill="#64748b">(Node.js / Bun process)</text>
+          <text x="812" y="55" font-size="10.5" fill="#64748b" text-anchor="end" class="mono">ESM · 639 LOC · Map + Set</text>
+
+          <!-- Left Zone: iGS03 Devices -->
+          <g class="svg-node" data-nodes="rc-tcp" data-click-ch="rc-tcp">
+            <rect x="12" y="72" width="160" height="64" rx="9" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.6" />
+            <text x="92" y="96" font-size="12.5" font-weight="700" fill="#0c4a6e" text-anchor="middle">iGS03 Device</text>
+            <text x="92" y="113" font-size="10.5" fill="#0369a1" text-anchor="middle" class="mono">Plaintext TCP</text>
+            <text x="92" y="126" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">BLE GW · MAC Auth</text>
+          </g>
+
+          <g class="svg-node" data-nodes="rc-tls" data-click-ch="rc-tls">
+            <rect x="12" y="158" width="160" height="64" rx="9" fill="#ecfdf5" stroke="#059669" stroke-width="1.6" />
+            <text x="92" y="182" font-size="12.5" font-weight="700" fill="#064e3b" text-anchor="middle">iGS03 Device</text>
+            <text x="92" y="199" font-size="10.5" fill="#047857" text-anchor="middle" class="mono">Encrypted TLS</text>
+            <text x="92" y="212" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">BLE GW · MAC Auth</text>
+          </g>
+
+          <!-- Left External Edges -->
+          <g class="svg-edge" data-nodes="rc-tcp">
+            <line x1="176" y1="104" x2="262" y2="104" stroke="#0284c7" stroke-width="1.9" marker-start="url(#arrow-tcp)" marker-end="url(#arrow-tcp)" />
+            <text x="219" y="96" font-size="10.5" font-weight="700" fill="#0369a1" text-anchor="middle" class="mono">TCP :5000</text>
+            <text x="219" y="119" font-size="9" fill="#475569" text-anchor="middle" class="mono">MAC/Data ⇄ SYS</text>
+          </g>
+
+          <g class="svg-edge" data-nodes="rc-tls">
+            <line x1="176" y1="190" x2="262" y2="190" stroke="#059669" stroke-width="1.9" marker-start="url(#arrow-tls)" marker-end="url(#arrow-tls)" />
+            <text x="219" y="182" font-size="10.5" font-weight="700" fill="#047857" text-anchor="middle" class="mono">TLS :5040</text>
+            <text x="219" y="205" font-size="9" fill="#475569" text-anchor="middle" class="mono">TLS RC ⇄ SYS</text>
+          </g>
+
+          <!-- Center Left Listeners -->
+          <g class="svg-node" data-nodes="rc-tcp" data-click-ch="rc-tcp">
+            <rect x="266" y="76" width="96" height="56" rx="8" fill="#ffffff" stroke="#0284c7" stroke-width="1.5" />
+            <text x="314" y="99" font-size="10.5" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">net.Server</text>
+            <text x="314" y="117" font-size="11" font-weight="700" fill="#0284c7" text-anchor="middle" class="mono">:5000</text>
+          </g>
+
+          <g class="svg-node" data-nodes="rc-tls" data-click-ch="rc-tls">
+            <rect x="266" y="162" width="96" height="56" rx="8" fill="#ffffff" stroke="#059669" stroke-width="1.5" />
+            <text x="314" y="185" font-size="10.5" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">tls.Server</text>
+            <text x="314" y="203" font-size="11" font-weight="700" fill="#059669" text-anchor="middle" class="mono">:5040</text>
+          </g>
+
+          <!-- Center Right Listeners -->
+          <g class="svg-node" data-nodes="admin-tcp" data-click-ch="admin-tcp">
+            <rect x="718" y="76" width="96" height="56" rx="8" fill="#ffffff" stroke="#0284c7" stroke-width="1.5" />
+            <text x="766" y="99" font-size="10.5" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">net.Server</text>
+            <text x="766" y="117" font-size="11" font-weight="700" fill="#0284c7" text-anchor="middle" class="mono">:5001</text>
+          </g>
+
+          <g class="svg-node" data-nodes="admin-tls" data-click-ch="admin-tls">
+            <rect x="718" y="162" width="96" height="56" rx="8" fill="#ffffff" stroke="#059669" stroke-width="1.5" />
+            <text x="766" y="185" font-size="10.5" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">tls.Server</text>
+            <text x="766" y="203" font-size="11" font-weight="700" fill="#059669" text-anchor="middle" class="mono">:5041</text>
+          </g>
+
+          <g class="svg-node" data-nodes="local-cli" data-click-ch="local-cli">
+            <rect x="718" y="248" width="96" height="56" rx="8" fill="#ffffff" stroke="#4f46e5" stroke-width="1.5" />
+            <text x="766" y="269" font-size="9.5" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">setupCli</text>
+            <text x="766" y="282" font-size="9.5" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">Interface</text>
+            <text x="766" y="296" font-size="9.5" font-weight="700" fill="#4f46e5" text-anchor="middle" class="mono">readline</text>
+          </g>
+
+          <!-- Center Core Processing Nodes -->
+          <g class="svg-node" data-nodes="rc-tcp rc-tls">
+            <rect x="384" y="76" width="148" height="70" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
+            <text x="458" y="96" font-size="10" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">handleRemoteConnection</text>
+            <text x="458" y="114" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">createLineBuffer (64 KiB)</text>
+            <text x="458" y="130" font-size="9.5" fill="#b45309" text-anchor="middle" class="mono">5s Login · 120s Keep-Alive</text>
+          </g>
+
+          <g class="svg-node" data-nodes="admin-tcp admin-tls">
+            <rect x="548" y="76" width="148" height="70" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
+            <text x="622" y="96" font-size="10" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">handleAdminConnection</text>
+            <text x="622" y="114" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">createLineBuffer (64 KiB)</text>
+            <text x="622" y="130" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">registers in state.admins</text>
+          </g>
+
+          <g class="svg-node" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
+            <rect x="384" y="172" width="148" height="60" rx="8" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" />
+            <text x="458" y="192" font-size="10.5" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">state.sessions (Map)</text>
+            <text x="458" y="208" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">id ≥ 1001 · MAC / FW</text>
+            <text x="458" y="221" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">BLE / WIFI / WLAN / TRACE</text>
+          </g>
+
+          <g class="svg-node" data-nodes="admin-tcp admin-tls local-cli">
+            <rect x="548" y="172" width="148" height="60" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
+            <text x="622" y="192" font-size="10.5" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">processAdminCommand</text>
+            <text x="622" y="208" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">ls / cmd / cmdall / drop</text>
+            <text x="622" y="221" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">parseId · normalizeMac</text>
+          </g>
+
+          <g class="svg-node" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
+            <rect x="384" y="256" width="148" height="56" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
+            <text x="458" y="276" font-size="10" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">logToAdmins + safeWrite</text>
+            <text x="458" y="292" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">timestamped fan-out</text>
+            <text x="458" y="304" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">stdout &amp; admin sockets</text>
+          </g>
+
+          <g class="svg-node" data-nodes="admin-tcp admin-tls">
+            <rect x="548" y="256" width="148" height="56" rx="8" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" />
+            <text x="622" y="276" font-size="10.5" font-weight="700" fill="#0f172a" text-anchor="middle" class="mono">state.admins (Set)</text>
+            <text x="622" y="292" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">active admin sockets</text>
+            <text x="622" y="304" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">auto-prune on write error</text>
+          </g>
+
+          <!-- Startup Config / TLS Dependencies Bar -->
+          <g class="svg-node" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
+            <rect x="266" y="358" width="548" height="66" rx="9" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4" />
+            <text x="280" y="375" font-size="9.5" font-weight="700" fill="#92400e" letter-spacing="0.5">STARTUP CONFIG &amp; TLS ASSETS</text>
+            <rect x="280" y="382" width="236" height="32" rx="6" fill="#ffffff" stroke="#f59e0b" stroke-width="1" />
+            <text x="398" y="396" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle" class="mono">../../config/env-loader.js</text>
+            <text x="398" y="408" font-size="8.5" fill="#92400e" text-anchor="middle">Loaded before CONFIG.TLS</text>
+            <rect x="540" y="382" width="258" height="32" rx="6" fill="#ffffff" stroke="#f59e0b" stroke-width="1" />
+            <text x="669" y="396" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle" class="mono">./tls/server.{key,crt}</text>
+            <text x="669" y="408" font-size="8.5" fill="#92400e" text-anchor="middle" class="mono">TLS_KEY_PATH / TLS_CERT_PATH</text>
+          </g>
+
+          <!-- Internal Edges -->
+          <g class="svg-edge" data-nodes="rc-tcp">
+            <path d="M 362 104 L 382 104" fill="none" stroke="#0284c7" stroke-width="1.7" marker-end="url(#arrow-tcp)" />
+          </g>
+          <g class="svg-edge" data-nodes="rc-tls">
+            <path d="M 362 190 L 373 190 L 373 128 L 382 128" fill="none" stroke="#059669" stroke-width="1.7" marker-end="url(#arrow-tls)" />
+          </g>
+          <g class="svg-edge" data-nodes="rc-tcp rc-tls">
+            <line x1="458" y1="146" x2="458" y2="170" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)" />
+          </g>
+          <g class="svg-edge" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
+            <line x1="458" y1="232" x2="458" y2="254" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)" />
+          </g>
+          <g class="svg-edge" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
+            <line x1="532" y1="284" x2="546" y2="284" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)" />
+          </g>
+          <g class="svg-edge" data-nodes="admin-tcp">
+            <path d="M 718 92 L 698 92" fill="none" stroke="#0284c7" stroke-width="1.7" marker-end="url(#arrow-tcp)" />
+          </g>
+          <g class="svg-edge" data-nodes="admin-tls">
+            <path d="M 718 176 L 704 176 L 704 124 L 698 124" fill="none" stroke="#059669" stroke-width="1.7" marker-end="url(#arrow-tls)" />
+          </g>
+          <g class="svg-edge" data-nodes="admin-tcp admin-tls">
+            <line x1="622" y1="146" x2="622" y2="170" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)" />
+          </g>
+          <g class="svg-edge" data-nodes="local-cli">
+            <path d="M 718 258 L 703 258 L 703 216 L 698 216" fill="none" stroke="#4f46e5" stroke-width="1.7" marker-end="url(#arrow-cli)" />
+          </g>
+          <g class="svg-edge" data-nodes="admin-tcp admin-tls local-cli">
+            <line x1="548" y1="202" x2="534" y2="202" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)" />
+            <text x="541" y="196" font-size="7.5" fill="#475569" text-anchor="middle" class="mono">cmd</text>
+          </g>
+          <g class="svg-edge" data-nodes="admin-tcp">
+            <path d="M 696 272 L 711 272 L 711 114 L 716 114" fill="none" stroke="#0284c7" stroke-width="1.4" stroke-dasharray="4 2" marker-end="url(#arrow-tcp)" />
+          </g>
+          <g class="svg-edge" data-nodes="admin-tls">
+            <path d="M 696 272 L 711 272 L 711 198 L 716 198" fill="none" stroke="#059669" stroke-width="1.4" stroke-dasharray="4 2" marker-end="url(#arrow-tls)" />
+          </g>
+
+          <!-- Startup dashed arrows -->
+          <g class="svg-edge" data-nodes="rc-tls admin-tls">
+            <path d="M 516 398 L 538 398" fill="none" stroke="#d97706" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow-warn)" />
+            <path d="M 314 358 L 314 221" fill="none" stroke="#d97706" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow-warn)" />
+            <text x="320" y="348" font-size="8.5" font-weight="700" fill="#b45309" class="mono">CONFIG.TLS</text>
+            <path d="M 766 358 L 766 340 L 821 340 L 821 206 L 816 206" fill="none" stroke="#d97706" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow-warn)" />
+            <text x="772" y="335" font-size="8.5" font-weight="700" fill="#b45309" class="mono">CONFIG.TLS</text>
+          </g>
+
+          <!-- Right External Edges -->
+          <g class="svg-edge" data-nodes="admin-tcp">
+            <line x1="818" y1="104" x2="904" y2="104" stroke="#0284c7" stroke-width="1.9" marker-start="url(#arrow-tcp)" marker-end="url(#arrow-tcp)" />
+            <text x="861" y="96" font-size="10.5" font-weight="700" fill="#0369a1" text-anchor="middle" class="mono">TCP :5001</text>
+            <text x="861" y="119" font-size="9" fill="#475569" text-anchor="middle" class="mono">logs ⇄ cmd</text>
+          </g>
+
+          <g class="svg-edge" data-nodes="admin-tls">
+            <line x1="818" y1="190" x2="904" y2="190" stroke="#059669" stroke-width="1.9" marker-start="url(#arrow-tls)" marker-end="url(#arrow-tls)" />
+            <text x="861" y="182" font-size="10.5" font-weight="700" fill="#047857" text-anchor="middle" class="mono">TLS :5041</text>
+            <text x="861" y="205" font-size="9" fill="#475569" text-anchor="middle" class="mono">logs ⇄ cmd</text>
+          </g>
+
+          <g class="svg-edge" data-nodes="local-cli">
+            <line x1="818" y1="276" x2="904" y2="276" stroke="#4f46e5" stroke-width="1.9" marker-start="url(#arrow-cli)" />
+            <text x="861" y="268" font-size="10" font-weight="700" fill="#3730a3" text-anchor="middle" class="mono">stdin</text>
+            <text x="861" y="291" font-size="9" fill="#475569" text-anchor="middle" class="mono">local CLI</text>
+          </g>
+
+          <!-- Right Zone: Admin Clients & Local Terminal -->
+          <g class="svg-node" data-nodes="admin-tcp" data-click-ch="admin-tcp">
+            <rect x="908" y="72" width="160" height="64" rx="9" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.6" />
+            <text x="988" y="96" font-size="12.5" font-weight="700" fill="#0c4a6e" text-anchor="middle">Admin Client</text>
+            <text x="988" y="113" font-size="10.5" fill="#0369a1" text-anchor="middle" class="mono">Plaintext TCP</text>
+            <text x="988" y="126" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">nc / telnet / app</text>
+          </g>
+
+          <g class="svg-node" data-nodes="admin-tls" data-click-ch="admin-tls">
+            <rect x="908" y="158" width="160" height="64" rx="9" fill="#ecfdf5" stroke="#059669" stroke-width="1.6" />
+            <text x="988" y="182" font-size="12.5" font-weight="700" fill="#064e3b" text-anchor="middle">Admin Client</text>
+            <text x="988" y="199" font-size="10.5" fill="#047857" text-anchor="middle" class="mono">Encrypted TLS</text>
+            <text x="988" y="212" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">openssl / TLS app</text>
+          </g>
+
+          <g class="svg-node" data-nodes="local-cli" data-click-ch="local-cli">
+            <rect x="908" y="244" width="160" height="64" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6" />
+            <text x="988" y="268" font-size="12.5" font-weight="700" fill="#312e81" text-anchor="middle">Local Terminal</text>
+            <text x="988" y="285" font-size="10.5" fill="#3730a3" text-anchor="middle" class="mono">Operator stdin</text>
+            <text x="988" y="298" font-size="9.5" fill="#475569" text-anchor="middle" class="mono">direct to CLI</text>
+          </g>
+        </svg>
+
+        <div class="diagram-legend">
+          <span class="legend-item"><span class="legend-swatch" style="background:#0284c7"></span>TCP plaintext (:5000 / :5001)</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#059669"></span>TLS encrypted (:5040 / :5041)</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#4f46e5"></span>Local CLI (stdin)</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#475569"></span>Internal data / command flow</span>
+          <span class="legend-item"><span class="legend-swatch dashed"></span>Startup CONFIG.TLS / env loading</span>
+          <span style="margin-left:auto">Tip: click diagram nodes or channel pills to isolate a path</span>
+        </div>
+      </div>
+
+      <div class="arch-grid">
+        <!-- Left: Devices -->
+        <div class="arch-col">
+          <div class="arch-col-label"><span>iGS03 Devices</span><span>Inbound</span></div>
+          <div class="node-card" data-nodes="rc-tcp">
+            <div class="title"><span>Plaintext Device</span><span class="port-tag tag-tcp">TCP :5000</span></div>
+            <div class="meta"><code>net.createServer</code> → <code>handleRemoteConnection</code></div>
+          </div>
+          <div class="node-card" data-nodes="rc-tls">
+            <div class="title"><span>Encrypted Device</span><span class="port-tag tag-tls">TLS :5040</span></div>
+            <div class="meta"><code>tls.createServer(CONFIG.TLS)</code> → <code>handleRemoteConnection</code></div>
+          </div>
+          <div class="node-card" data-nodes="rc-tcp rc-tls">
+            <div class="title"><span>Device Protocol</span><span class="port-tag tag-warn">5s MAC</span></div>
+            <div class="meta">Sends MAC address &amp; telemetry lines (<code>FIRMWARE_VERSION</code>, <code>BLE_MAC</code>, <code>WIFI_MAC</code>, <code>WLAN_VERSION</code>, <code>TRACE</code>).</div>
+          </div>
+        </div>
+
+        <!-- Center: Core -->
+        <div class="arch-col">
+          <div class="arch-col-label"><span>remote-admin.js Core</span><span>ESM &middot; 639 LOC</span></div>
+          <div class="core-internals">
+            <div class="core-box" data-nodes="rc-tcp rc-tls">
+              <code>handleRemoteConnection</code>
+              <span>Assigns ID ≥ 1001, 5s timer, MAC regex, field parser</span>
+            </div>
+            <div class="core-box" data-nodes="admin-tcp admin-tls">
+              <code>handleAdminConnection</code>
+              <span>Adds socket to <code>state.admins</code>, forwards lines to CLI</span>
+            </div>
+            <div class="core-box" data-nodes="rc-tcp rc-tls admin-tcp admin-tls">
+              <code>createLineBuffer</code>
+              <span>UTF-8 <code>StringDecoder</code>, splits <code>\n</code>, 64 KiB cap</span>
+            </div>
+            <div class="core-box" data-nodes="local-cli admin-tcp admin-tls">
+              <code>processAdminCommand</code>
+              <span><code>ls</code> / <code>cmd</code> / <code>cmdall</code> / <code>drop</code> dispatcher</span>
+            </div>
+            <div class="core-box" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
+              <code>state.sessions (Map)</code>
+              <span>ID → session object, counter starts at <code>1000</code></span>
+            </div>
+            <div class="core-box" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
+              <code>state.admins (Set)</code>
+              <span>Active admin sockets for broadcast fan-out</span>
+            </div>
+            <div class="core-box" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
+              <code>safeWrite</code>
+              <span>Guards <code>isSocketWritable</code> before <code>socket.write</code></span>
+            </div>
+            <div class="core-box" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
+              <code>logToAdmins</code>
+              <span>Timestamps (<code>moment</code>), logs locally &amp; writes to all admins</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Admins & Local CLI -->
+        <div class="arch-col">
+          <div class="arch-col-label"><span>Admin Clients &amp; CLI</span><span>Control</span></div>
+          <div class="node-card" data-nodes="admin-tcp">
+            <div class="title"><span>Plaintext Admin</span><span class="port-tag tag-tcp">TCP :5001</span></div>
+            <div class="meta"><code>net.createServer</code> → <code>handleAdminConnection</code></div>
+          </div>
+          <div class="node-card" data-nodes="admin-tls">
+            <div class="title"><span>Encrypted Admin</span><span class="port-tag tag-tls">TLS :5041</span></div>
+            <div class="meta"><code>tls.createServer(CONFIG.TLS)</code> → <code>handleAdminConnection</code></div>
+          </div>
+          <div class="node-card" data-nodes="local-cli">
+            <div class="title"><span>Local Stdin CLI</span><span class="port-tag tag-cli">readline</span></div>
+            <div class="meta"><code>setupCliInterface()</code> feeds <code>process.stdin</code> lines into <code>processAdminCommand</code>.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="path-detail" id="pathDetail">
+        Showing all 5 entrypoints in <code>initServers()</code> and <code>setupCliInterface()</code>. Notice <code>remote-admin.js</code> also loads <code>../../config/env-loader.js</code> at startup before reading <code>TLS_KEY_PATH</code> and <code>TLS_CERT_PATH</code>.
+      </div>
+
+      <div class="guards-grid">
+        <div class="guard-card">
+          <div class="g-title">uncaughtException Filter</div>
+          <div class="g-desc">Catches Bun <code>node:net</code> abrupt disconnect <code>EPIPE</code> / <code>ECONNRESET</code> as <code>[NET IGNORED]</code>; exits on other fatal errors.</div>
+        </div>
+        <div class="guard-card">
+          <div class="g-title">Error-Listener First</div>
+          <div class="g-desc">Registers <code>socket.on("error")</code> before adding to <code>state.sessions</code> or <code>state.admins</code> to prevent unhandled error crashes.</div>
+        </div>
+        <div class="guard-card">
+          <div class="g-title">tlsClientError Cleanup</div>
+          <div class="g-desc">Explicitly destroys failed/aborted TLS handshake sockets so half-open handles cannot leak.</div>
+        </div>
+        <div class="guard-card">
+          <div class="g-title">64 KiB Line Buffer</div>
+          <div class="g-desc">Custom <code>createLineBuffer</code> replaces <code>readline</code> on TCP/TLS streams and destroys sockets exceeding <code>65536</code> bytes.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Device Connection Lifecycle & Protocol Flow -->
+    <section class="section">
+      <div class="section-head">
+        <h2 class="section-title">Device Connection Lifecycle &amp; Protocol Flow</h2>
+        <span class="section-sub">handleRemoteConnection(socket) &middot; RC :5000 / RC_TLS :5040</span>
+      </div>
+
+      <div class="lifecycle-track">
+        <div class="stage-card">
+          <div class="stage-num"><span>01 &middot; CONNECT</span><span>t = 0ms</span></div>
+          <div class="stage-title">Accept &amp; Arm Timer</div>
+          <div class="stage-body">
+            Calls <code>setKeepAlive(true, 120000)</code>. Increments <code>sessionIdCounter</code> (first ID: <code>1001</code>). Initializes defaults (<code>NA</code>) and logs <code>[CONN] ID:1001</code>.
+          </div>
+          <div class="stage-ok">Timer armed: 5000ms</div>
+        </div>
+
+        <div class="stage-card s-identify">
+          <div class="stage-num"><span>02 &middot; IDENTIFY</span><span>≤ 5000ms</span></div>
+          <div class="stage-title">MAC Validation</div>
+          <div class="stage-body">
+            Matches incoming lines against <code>DEVICE_MAC_PATTERN</code>. Normalizes <code>token</code> (uppercase, no <code>:</code>/<code>-</code>), logs <code>[MAC]</code>, and clears validation timer.
+          </div>
+          <div class="stage-fail">Timeout → "Not Valid\n" + destroy</div>
+        </div>
+
+        <div class="stage-card s-handshake">
+          <div class="stage-num"><span>03 &middot; HANDSHAKE</span><span>on MAC</span></div>
+          <div class="stage-title">Server Init Commands</div>
+          <div class="stage-body">
+            Immediately sends two initialization lines via <code>safeWrite</code>:<br />
+            <code>SYS \n</code><br />
+            <code>SYS DBG \n</code>
+          </div>
+          <div class="stage-ok">Stream enters active telemetry</div>
+        </div>
+
+        <div class="stage-card s-telemetry">
+          <div class="stage-num"><span>04 &middot; TELEMETRY</span><span>steady</span></div>
+          <div class="stage-title">Parse &amp; Fan-Out</div>
+          <div class="stage-body">
+            Extracts device metadata into session object. Broadcasts every trimmed line to all admins as <code>[MGS LINE][id][token]</code> via <code>logToAdmins</code>.
+          </div>
+          <div class="stage-ok">Note literal "[MGS LINE]" prefix</div>
+        </div>
+
+        <div class="stage-card s-teardown">
+          <div class="stage-num"><span>05 &middot; TEARDOWN</span><span>end/drop</span></div>
+          <div class="stage-title">Close &amp; Cleanup</div>
+          <div class="stage-body">
+            Triggers on idle <code>120s</code> timeout, line overflow <code>&gt; 64 KiB</code>, admin <code>drop &lt;id&gt;</code>, or peer <code>end</code>. On <code>close</code>: clears timer, logs <code>[CLOSE]</code>, deletes from <code>state.sessions</code>.
+          </div>
+          <div class="stage-fail">Idle → "Idle Timeout\n" + destroy</div>
+        </div>
+      </div>
+
+      <div class="telemetry-fields">
+        <span><code>DEVICE_FIELD_PATTERNS</code>:</span>
+        <span class="field-chip">FIRMWARE_VERSION → fwVer</span>
+        <span class="field-chip">BLE_MAC → bleMac</span>
+        <span class="field-chip">WIFI_MAC → wifiMac</span>
+        <span class="field-chip">WLAN_VERSION → wlanFwVer</span>
+        <span class="field-chip">^TRACE= → trace</span>
+      </div>
+    </section>
+
+    <!-- 4. Admin Commands + Interactive Simulator -->
+    <section class="section">
+      <div class="section-head">
+        <h2 class="section-title">Admin Commands &amp; Interactive Simulator</h2>
+        <span class="section-sub">Case-insensitive &middot; mirrors processAdminCommand(line)</span>
+      </div>
+
+      <div class="cmd-layout">
+        <div>
+          <div class="cmd-cards">
+            <div class="cmd-card">
+              <div class="cmd-card-head">
+                <span class="cmd-syntax">ls [filter]</span>
+                <span class="port-tag tag-tcp">READ</span>
+              </div>
+              <div class="cmd-desc">Lists active sessions with uptime, trace, firmware version, and IP. Optional case-sensitive substring filter on the formatted <code>[SESS]</code> line.</div>
+              <div class="cmd-example">ls &nbsp;&nbsp;|&nbsp;&nbsp; ls 1001 &nbsp;&nbsp;|&nbsp;&nbsp; ls IGS03MP</div>
+            </div>
+
+            <div class="cmd-card">
+              <div class="cmd-card-head">
+                <span class="cmd-syntax">cmd &lt;id|mac,...&gt; &lt;command&gt;</span>
+                <span class="port-tag tag-tls">WRITE</span>
+              </div>
+              <div class="cmd-desc">Sends a command to one or more comma-separated devices mixing decimal IDs, hex IDs, and MAC addresses.</div>
+              <div class="cmd-example">cmd 0x3E9 SYS &nbsp;&nbsp;|&nbsp;&nbsp; cmd 8C:4F:00:A5:5C:7C,1002 SYS DBG</div>
+            </div>
+
+            <div class="cmd-card">
+              <div class="cmd-card-head">
+                <span class="cmd-syntax">cmdall &lt;command&gt;</span>
+                <span class="port-tag tag-warn">BROADCAST</span>
+              </div>
+              <div class="cmd-desc">Writes the command to every session whose socket passes <code>isSocketWritable()</code>, logging <code>[CMD] id addr cmd</code>.</div>
+              <div class="cmd-example">cmdall reset &nbsp;&nbsp;|&nbsp;&nbsp; cmdall sys debug</div>
+            </div>
+
+            <div class="cmd-card">
+              <div class="cmd-card-head">
+                <span class="cmd-syntax">drop &lt;id&gt;</span>
+                <span class="port-tag tag-danger">CLOSE</span>
+              </div>
+              <div class="cmd-desc">Drops a device session by decimal or hex ID with <code>Connection dropped by admin.\n</code> followed by <code>socket.destroy()</code>.</div>
+              <div class="cmd-example">drop 1002 &nbsp;&nbsp;|&nbsp;&nbsp; drop 0x3EA</div>
+            </div>
+          </div>
+
+          <div class="parse-note">
+            <strong>Target Parsing Rules:</strong><br />
+            <code>parseId(str)</code> auto-detects hex when prefixed with <code>0x</code>/<code>0X</code> or containing <code>A–F</code> (so <code>3E9</code> → <code>1001</code>, <code>1001</code> → decimal <code>1001</code>).<br />
+            <code>normalizeMac(mac)</code> strips <code>:</code> and <code>-</code> and uppercases (supports <code>AA:BB:…</code>, <code>AA-BB-…</code>, or <code>AABB…</code>).
+          </div>
+        </div>
+
+        <!-- Simulator -->
+        <div class="terminal" aria-label="Interactive admin command simulator">
+          <div class="term-header">
+            <div>
+              <span class="term-dots">
+                <span style="background:#ef4444"></span>
+                <span style="background:#f59e0b"></span>
+                <span style="background:#22c55e"></span>
+              </span>
+              admin@igs-remote-admin :5001 / :5041
+            </div>
+            <span id="sessCount">2 sessions</span>
+          </div>
+
+          <div class="term-quick">
+            <button class="q-btn" data-cmd="ls">ls</button>
+            <button class="q-btn" data-cmd="ls 1001">ls 1001</button>
+            <button class="q-btn" data-cmd="cmd 0x3E9 SYS">cmd 0x3E9 SYS</button>
+            <button class="q-btn" data-cmd="cmd 8C:4F:00:A5:5C:7C,1002 SYS DBG">cmd 8C:4F:…,1002 SYS DBG</button>
+            <button class="q-btn" data-cmd="cmdall reset">cmdall reset</button>
+            <button class="q-btn" data-cmd="drop 1002">drop 1002</button>
+            <button class="q-btn reset" data-cmd="__RESET__">reset demo</button>
+          </div>
+
+          <div class="term-out" id="termOut"></div>
+
+          <form class="term-input-row" id="termForm" autocomplete="off">
+            <span class="term-prompt">admin&gt;</span>
+            <input class="term-input" id="termInput" type="text" placeholder="Type ls, cmd, cmdall, or drop..." aria-label="Admin command input" />
+            <button class="term-send" type="submit">Run</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. File Tree & Scripts -->
+    <section class="section">
+      <div class="section-head">
+        <h2 class="section-title">Repository Map &amp; Operational Scripts</h2>
+        <span class="section-sub">servers/igs-remote-admin</span>
+      </div>
+
+      <div class="bottom-grid">
+        <div>
+          <table class="file-table">
+            <thead>
+              <tr><th>File</th><th>Role</th><th>Size</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>remote-admin.js</code></td>
+                <td>Main TCP/TLS multiplexer, <code>createLineBuffer</code>, session tracking, admin CLI &amp; exported helpers.</td>
+                <td class="loc">639 LOC</td>
+              </tr>
+              <tr>
+                <td><code>remote-admin.test.js</code></td>
+                <td>Test suite for TCP/TLS connections, MAC validation, and admin commands.</td>
+                <td class="loc">400 LOC</td>
+              </tr>
+              <tr>
+                <td><code>remote-admin.spec.js</code></td>
+                <td>Integration spec with <code>MockDevice</code> simulating <code>IGS03MP</code> log scenarios.</td>
+                <td class="loc">472 LOC</td>
+              </tr>
+              <tr>
+                <td><code>generate-certs.sh</code></td>
+                <td>OpenSSL helper generating 2048-bit RSA self-signed cert (365d) in <code>./tls/</code>.</td>
+                <td class="loc">66 LOC</td>
+              </tr>
+              <tr>
+                <td><code>package.json</code></td>
+                <td>Package <code>ingics-igs-rchost</code>; deps: <code>moment ^2.20.1</code>, <code>net-keepalive ^1.1.0</code>.</td>
+                <td class="loc">18 LOC</td>
+              </tr>
+              <tr>
+                <td><code>DESIGN_iGS03_Remote_Control_Server.md</code></td>
+                <td>Protocol &amp; port specification (rev. 2, Feb 2026; adds TLS 5040/5041).</td>
+                <td class="loc">122 LOC</td>
+              </tr>
+              <tr>
+                <td><code>README.md</code></td>
+                <td>Setup guide, environment variables, admin command reference.</td>
+                <td class="loc">135 LOC</td>
+              </tr>
+              <tr>
+                <td><code>[DESIGN] iGS01S Remote Control Server.pdf</code></td>
+                <td>Original rev. 1 iGS01S specification PDF (Mar 2018).</td>
+                <td class="loc">295 KB</td>
+              </tr>
+              <tr>
+                <td><code>tls/</code></td>
+                <td>Runtime directory for <code>server.key</code> &amp; <code>server.crt</code>.</td>
+                <td class="loc">dir</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div>
+          <div class="sub-heading">npm scripts</div>
+          <div class="kv-list">
+            <div class="kv-item"><code>npm start</code><span><code>node remote-admin.js</code></span></div>
+            <div class="kv-item"><code>npm run certs</code><span><code>./generate-certs.sh</code></span></div>
+            <div class="kv-item"><code>npm test</code><span><code>node remote-admin.test.js</code></span></div>
+            <div class="kv-item"><code>npm run test:integration</code><span><code>node remote-admin.spec.js</code></span></div>
+          </div>
+
+          <div class="sub-heading">Environment Variables</div>
+          <div class="kv-list">
+            <div class="kv-item"><code>TLS_KEY_PATH</code><span>default <code>./tls/server.key</code></span></div>
+            <div class="kv-item"><code>TLS_CERT_PATH</code><span>default <code>./tls/server.crt</code></span></div>
+            <div class="kv-item"><code>TLS_CERT_C / ST / L / O / CN</code><span><code>generate-certs.sh</code> defaults: TW / Taiwan / Taipei / Ingics / localhost</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      Generated visual map for ingics-blegw-test-lab/servers/igs-remote-admin &middot; Zero external dependencies &middot; Works offline
+    </footer>
+  </div>
+
+  <script>
+    // --- 1. Interactive Architecture Path Highlighter ---
+    const pathDescriptions = {
+      all: 'Showing all 5 entrypoints in <code>initServers()</code> and <code>setupCliInterface()</code>. Notice <code>remote-admin.js</code> also loads <code>../../config/env-loader.js</code> at startup before reading <code>TLS_KEY_PATH</code> and <code>TLS_CERT_PATH</code>.',
+      "rc-tcp": '<strong>TCP :5000 (RC)</strong>: Plaintext <code>net.createServer(handleRemoteConnection)</code> → <code>createLineBuffer</code> (64 KiB) → MAC validation (5s) → stores in <code>state.sessions</code> → replies <code>SYS \\n</code> &amp; <code>SYS DBG \\n</code> via <code>safeWrite</code> → fans out lines via <code>logToAdmins</code>.',
+      "rc-tls": '<strong>TLS :5040 (RC)</strong>: Encrypted <code>tls.createServer(CONFIG.TLS, handleRemoteConnection)</code> with <code>tlsClientError</code> socket destroy → identical line buffering, MAC validation, session tracking, and admin fan-out as TCP :5000.',
+      "admin-tcp": '<strong>TCP :5001 (Admin)</strong>: Plaintext <code>net.createServer(handleAdminConnection)</code> → adds socket to <code>state.admins</code> → buffers lines with <code>createLineBuffer</code> → executes <code>processAdminCommand</code> → writes responses via <code>safeWrite</code>/<code>logToAdmins</code>.',
+      "admin-tls": '<strong>TLS :5041 (Admin)</strong>: Encrypted <code>tls.createServer(CONFIG.TLS, handleAdminConnection)</code> with <code>tlsClientError</code> cleanup → identical admin session registration and command dispatch as TCP :5001.',
+      "local-cli": '<strong>Local stdin (CLI)</strong>: <code>setupCliInterface()</code> attaches <code>readline.createInterface(process.stdin, process.stdout)</code> directly to <code>processAdminCommand</code> — bypasses TCP/TLS sockets and <code>state.admins</code> admission.'
+    };
+
+    const pillButtons = document.querySelectorAll(".ch-pill");
+    const archItems = document.querySelectorAll(".node-card, .core-box");
+    const svgItems = document.querySelectorAll("#systemDiagram [data-nodes]");
+    const pathDetail = document.getElementById("pathDetail");
+
+    function selectChannel(ch) {
+      pillButtons.forEach((btn) => btn.classList.toggle("active", btn.dataset.ch === ch));
+      pathDetail.innerHTML = pathDescriptions[ch] || pathDescriptions.all;
+
+      archItems.forEach((el) => {
+        el.classList.remove("dim", "highlight-tcp", "highlight-tls", "highlight-cli");
+        if (ch === "all") return;
+        const nodes = (el.dataset.nodes || "").split(/\s+/);
+        if (nodes.includes(ch)) {
+          const cls = ch.includes("tls") ? "highlight-tls" : ch === "local-cli" ? "highlight-cli" : "highlight-tcp";
+          el.classList.add(cls);
+        } else {
+          el.classList.add("dim");
+        }
+      });
+
+      svgItems.forEach((el) => {
+        el.classList.remove("svg-dim", "svg-active");
+        if (ch === "all") return;
+        const nodes = (el.dataset.nodes || "").split(/\s+/);
+        el.classList.add(nodes.includes(ch) ? "svg-active" : "svg-dim");
+      });
+    }
+
+    pillButtons.forEach((btn) => {
+      btn.addEventListener("click", () => selectChannel(btn.dataset.ch));
+    });
+
+    document.querySelectorAll("#systemDiagram [data-click-ch]").forEach((el) => {
+      el.addEventListener("click", () => selectChannel(el.dataset.clickCh));
+    });
+
+    // --- 2. Interactive Admin Command Simulator (mirrors remote-admin.js) ---
+    const MAC_TARGET = /^(?:(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12})$/;
+    const ID_TARGET = /^(?:0[xX][0-9a-fA-F]+|[0-9a-fA-F]+)$/;
+    const CMD_RE = {
+      LS: /^ls(?:\s+(.*))?$/i,
+      CMD: /^cmd\s+(\S+)\s+(.+)$/i,
+      CMDALL: /^cmdall\s+(.+)$/i,
+      DROP: /^drop\s+((?:0x)?[0-9a-f]+)$/i,
+    };
+
+    const termOut = document.getElementById("termOut");
+    const termForm = document.getElementById("termForm");
+    const termInput = document.getElementById("termInput");
+    const sessCount = document.getElementById("sessCount");
+
+    let simSessions = new Map();
+
+    function normalizeMac(mac) {
+      return mac.replace(/[:-]/g, "").toUpperCase();
+    }
+
+    function parseId(idStr) {
+      const trimmed = idStr.trim();
+      if (!ID_TARGET.test(trimmed)) return NaN;
+      const isHex = /^0[xX]/.test(trimmed) || /[A-Fa-f]/.test(trimmed);
+      return parseInt(trimmed, isHex ? 16 : 10);
+    }
+
+    function isoNow() {
+      return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    }
+
+    function formatUptime(startMs) {
+      const sec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+      const days = Math.floor(sec / 86400);
+      const h = String(Math.floor((sec % 86400) / 3600)).padStart(2, "0");
+      const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+      const s = String(sec % 60).padStart(2, "0");
+      return `${days} days, ${h}:${m}:${s}`;
+    }
+
+    function appendLog(text, cls = "") {
+      const line = document.createElement("div");
+      const ts = document.createElement("span");
+      ts.className = "log-ts";
+      ts.textContent = `[${isoNow()}]`;
+      const body = document.createElement("span");
+      if (cls) body.className = cls;
+      body.textContent = text;
+      line.appendChild(ts);
+      line.appendChild(body);
+      termOut.appendChild(line);
+      termOut.scrollTop = termOut.scrollHeight;
+    }
+
+    function updateSessionCount() {
+      const n = simSessions.size;
+      sessCount.textContent = `${n} session${n === 1 ? "" : "s"}`;
+    }
+
+    function resetDemo() {
+      const now = Date.now();
+      simSessions = new Map([
+        [1001, {
+          id: 1001,
+          mac: "8C:4F:00:A5:5C:7C",
+          token: "8C4F00A55C7C",
+          trace: "NA",
+          fwVer: "IGS03MP-v3.0.5",
+          addr: "192.168.1.42",
+          start: now - (3 * 3600 + 14 * 60 + 22) * 1000,
+        }],
+        [1002, {
+          id: 1002,
+          mac: "AA:BB:CC:DD:EE:FF",
+          token: "AABBCCDDEEFF",
+          trace: "ON",
+          fwVer: "IGS03MP-v3.0.5",
+          addr: "192.168.1.88",
+          start: now - (12 * 60 + 8) * 1000,
+        }],
+      ]);
+      termOut.innerHTML = "";
+      appendLog("[SERVER START]", "log-cmd");
+      appendLog("[CONN] ID:1001 192.168.1.42 (MAC 8C:4F:00:A5:5C:7C)");
+      appendLog("[CONN] ID:1002 192.168.1.88 (MAC AA:BB:CC:DD:EE:FF)");
+      updateSessionCount();
+    }
+
+    function findByMac(mac) {
+      const norm = normalizeMac(mac);
+      for (const s of simSessions.values()) {
+        if (normalizeMac(s.mac) === norm) return s;
+      }
+      return undefined;
+    }
+
+    function runSimCommand(raw) {
+      const trimmed = raw.trim();
+      if (!trimmed) return;
+      if (trimmed === "__RESET__") {
+        resetDemo();
+        return;
+      }
+
+      appendLog(`[ADMIN] ${trimmed}`, "log-admin");
+
+      const lsMatch = trimmed.match(CMD_RE.LS);
+      if (lsMatch) {
+        const opt = (lsMatch[1] || "").trim();
+        let shown = 0;
+        simSessions.forEach((s) => {
+          const out = `[SESS][${s.id}][${s.token}] ${formatUptime(s.start)} trace: ${s.trace}\t${s.fwVer}\t-- ${s.addr}`;
+          if (!opt || out.includes(opt)) {
+            appendLog(out, "log-sess");
+            shown++;
+          }
+        });
+        if (shown === 0 && simSessions.size === 0) {
+          appendLog("(no connected sessions)", "log-ts");
+        }
+        return;
+      }
+
+      const cmdMatch = trimmed.match(CMD_RE.CMD);
+      if (cmdMatch) {
+        const cmd = cmdMatch[2];
+        for (const rawTarget of cmdMatch[1].split(",")) {
+          const target = rawTarget.trim();
+          if (!target) continue;
+          let label, session;
+          if (MAC_TARGET.test(target)) {
+            label = `MAC ${target}`;
+            session = findByMac(target);
+          } else if (ID_TARGET.test(target)) {
+            const id = parseId(target);
+            label = `ID ${id}`;
+            session = simSessions.get(id);
+          } else {
+            appendLog(`[CMD ERROR] Invalid target format: ${target}`, "log-err");
+            continue;
+          }
+          if (!session) {
+            appendLog(`[CMD ERROR] Device ${label} not found.`, "log-err");
+            continue;
+          }
+          appendLog(`[CMD] ${cmd}  ->  [${session.id}][${session.token}]`, "log-cmd");
+        }
+        return;
+      }
+
+      const cmdAllMatch = trimmed.match(CMD_RE.CMDALL);
+      if (cmdAllMatch) {
+        const cmd = cmdAllMatch[1];
+        simSessions.forEach((s) => {
+          appendLog(`[CMD] ${s.id} ${s.addr} ${cmd}`, "log-cmd");
+        });
+        return;
+      }
+
+      const dropMatch = trimmed.match(CMD_RE.DROP);
+      if (dropMatch) {
+        const id = parseId(dropMatch[1]);
+        const s = !isNaN(id) ? simSessions.get(id) : undefined;
+        if (s) {
+          appendLog(`[DROP] ${id}`, "log-drop");
+          appendLog(`[CLOSE] ID:${s.id} ${s.mac} ${s.addr}`, "log-drop");
+          simSessions.delete(id);
+          updateSessionCount();
+        }
+        return;
+      }
+
+      appendLog("(ignored — try ls, cmd, cmdall, or drop)", "log-ts");
+    }
+
+    document.querySelectorAll(".q-btn").forEach((btn) => {
+      btn.addEventListener("click", () => runSimCommand(btn.dataset.cmd));
+    });
+
+    termForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const val = termInput.value;
+      termInput.value = "";
+      runSimCommand(val);
+    });
+
+    resetDemo();
+  </script>
+</body>
+</html>
