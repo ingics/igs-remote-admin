@@ -2,7 +2,8 @@
   "name": "ingics-igs-rchost",
   "version": "1.0.0",
   "description": "Remote Control Server example",
-  "main": "index.js",
+  "type": "module",
+  "main": "remote-admin.js",
   "scripts": {
     "start": "node remote-admin.js",
     "test": "node remote-admin.test.js",

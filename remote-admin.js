@@ -1,5 +1,4 @@
 import net from "net";
-import "../../config/env-loader.js";
 import readline from "readline";
 import moment from "moment";
 import tls from "tls";
@@ -19,6 +18,7 @@ import { fileURLToPath } from "url";
 
 // Configuration
 const VERSION = "1.0.0";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Guard against Bun node:net throwing uncaught EPIPE/ECONNRESET from onReadEnd/_writeGeneric on abrupt remote disconnect
 process.on("uncaughtException", (err) => {
@@ -65,8 +65,14 @@ const CONFIG = {
     CLOSE: "close",
   },
   TLS: {
-    key: loadTlsFile(process.env.TLS_KEY_PATH || "./tls/server.key", "key"),
-    cert: loadTlsFile(process.env.TLS_CERT_PATH || "./tls/server.crt", "cert"),
+    key: loadTlsFile(
+      process.env.TLS_KEY_PATH || path.join(__dirname, "tls", "server.key"),
+      "key",
+    ),
+    cert: loadTlsFile(
+      process.env.TLS_CERT_PATH || path.join(__dirname, "tls", "server.crt"),
+      "cert",
+    ),
   },
   LOG_PREFIX: {
     CONN: "[CONN]",

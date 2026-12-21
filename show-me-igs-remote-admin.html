@@ -937,8 +937,8 @@
             <rect x="266" y="358" width="548" height="66" rx="9" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4" />
             <text x="280" y="375" font-size="9.5" font-weight="700" fill="#92400e" letter-spacing="0.5">STARTUP CONFIG &amp; TLS ASSETS</text>
             <rect x="280" y="382" width="236" height="32" rx="6" fill="#ffffff" stroke="#f59e0b" stroke-width="1" />
-            <text x="398" y="396" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle" class="mono">../../config/env-loader.js</text>
-            <text x="398" y="408" font-size="8.5" fill="#92400e" text-anchor="middle">Loaded before CONFIG.TLS</text>
+            <text x="398" y="396" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle" class="mono">process.env (optional)</text>
+            <text x="398" y="408" font-size="8.5" fill="#92400e" text-anchor="middle">Self-contained, no parent deps</text>
             <rect x="540" y="382" width="258" height="32" rx="6" fill="#ffffff" stroke="#f59e0b" stroke-width="1" />
             <text x="669" y="396" font-size="9.5" font-weight="700" fill="#78350f" text-anchor="middle" class="mono">./tls/server.{key,crt}</text>
             <text x="669" y="408" font-size="8.5" fill="#92400e" text-anchor="middle" class="mono">TLS_KEY_PATH / TLS_CERT_PATH</text>
@@ -1120,7 +1120,7 @@
       </div>
 
       <div class="path-detail" id="pathDetail">
-        Showing all 5 entrypoints in <code>initServers()</code> and <code>setupCliInterface()</code>. Notice <code>remote-admin.js</code> also loads <code>../../config/env-loader.js</code> at startup before reading <code>TLS_KEY_PATH</code> and <code>TLS_CERT_PATH</code>.
+        Showing all 5 entrypoints in <code>initServers()</code> and <code>setupCliInterface()</code>. Self-contained startup: <code>remote-admin.js</code> reads optional <code>TLS_KEY_PATH</code> / <code>TLS_CERT_PATH</code> from <code>process.env</code> and defaults to <code>tls/server.{key,crt}</code> next to the script.
       </div>
 
       <div class="guards-grid">
@@ -1388,7 +1388,7 @@
   <script>
     // --- 1. Interactive Architecture Path Highlighter ---
     const pathDescriptions = {
-      all: 'Showing all 5 entrypoints in <code>initServers()</code> and <code>setupCliInterface()</code>. Notice <code>remote-admin.js</code> also loads <code>../../config/env-loader.js</code> at startup before reading <code>TLS_KEY_PATH</code> and <code>TLS_CERT_PATH</code>.',
+      all: 'Showing all 5 entrypoints in <code>initServers()</code> and <code>setupCliInterface()</code>. Self-contained startup: <code>remote-admin.js</code> reads optional <code>TLS_KEY_PATH</code> / <code>TLS_CERT_PATH</code> from <code>process.env</code> and defaults to <code>tls/server.{key,crt}</code> next to the script.',
       "rc-tcp": '<strong>TCP :5000 (RC)</strong>: Plaintext <code>net.createServer(handleRemoteConnection)</code> → <code>createLineBuffer</code> (64 KiB) → MAC validation (5s) → stores in <code>state.sessions</code> → replies <code>SYS \\n</code> &amp; <code>SYS DBG \\n</code> via <code>safeWrite</code> → fans out lines via <code>logToAdmins</code>.',
       "rc-tls": '<strong>TLS :5040 (RC)</strong>: Encrypted <code>tls.createServer(CONFIG.TLS, handleRemoteConnection)</code> with <code>tlsClientError</code> socket destroy → identical line buffering, MAC validation, session tracking, and admin fan-out as TCP :5000.',
       "admin-tcp": '<strong>TCP :5001 (Admin)</strong>: Plaintext <code>net.createServer(handleAdminConnection)</code> → adds socket to <code>state.admins</code> → buffers lines with <code>createLineBuffer</code> → executes <code>processAdminCommand</code> → writes responses via <code>safeWrite</code>/<code>logToAdmins</code>.',
