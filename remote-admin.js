@@ -47,7 +47,7 @@ const CONFIG = {
     ADMIN_TLS: 5041, // Admin TLS port
   },
   TIMEOUTS: {
-    LOGIN_VALIDATION: 5000, // Login validation timeout (ms)
+    LOGIN_VALIDATION: 10000, // Login validation timeout (ms)
     KEEP_ALIVE: 120 * 1000, // Keep-alive timeout (ms)
   },
   SESSION_DEFAULTS: {
@@ -103,6 +103,9 @@ const CONFIG = {
 };
 
 const DEVICE_MAC_PATTERN = /([0-9A-Fa-f]{2}[:]?){5}([0-9A-Fa-f]{2})/;
+// Unterminated initial login MAC format (e.g., IGS03 sends 17-char XX:XX:XX:XX:XX:XX or 12-char hex without a newline)
+const UNTERMINATED_LOGIN_MAC_PATTERN =
+  /^\s*(?:(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12})\s*$/;
 const DEVICE_FIELD_PATTERNS = [
   ["fwVer", /FIRMWARE_VERSION=(.+)/],
   ["bleMac", /BLE_MAC=(.+)/],
@@ -153,7 +156,7 @@ function safeWrite(socket, data, onError) {
 // Buffer TCP stream and split by newline instead of readline to avoid Bun EPIPE/ECONNRESET on abrupt remote disconnect
 function createLineBuffer(
   onLine,
-  { maxBytes = 65536, onOverflow, onError } = {},
+  { maxBytes = 65536, onOverflow, onError, shouldFlushPartial } = {},
 ) {
   const decoder = new StringDecoder("utf8");
   let buffer = "";
@@ -188,7 +191,20 @@ function createLineBuffer(
     while (!stopped) {
       const idx = buffer.indexOf("\n");
       if (idx === -1) {
-        if (!discarding && isOversized(buffer)) triggerOverflow(false);
+        if (!discarding && isOversized(buffer)) {
+          triggerOverflow(false);
+          break;
+        }
+        if (
+          !discarding &&
+          buffer &&
+          shouldFlushPartial &&
+          shouldFlushPartial(buffer)
+        ) {
+          const partial = buffer;
+          buffer = "";
+          emitLine(partial);
+        }
         break;
       }
       const chunk = buffer.slice(0, idx);
@@ -347,6 +363,10 @@ function handleRemoteConnection(socket) {
   };
 
   const remoteLineBuffer = createLineBuffer(handleRemoteLine, {
+    // IGS03 sends its login MAC without a trailing newline; flush immediately once a complete MAC is buffered to avoid the 5s DEV NOT VALID timeout
+    shouldFlushPartial: (pending) =>
+      session.mac === CONFIG.SESSION_DEFAULTS.MAC &&
+      UNTERMINATED_LOGIN_MAC_PATTERN.test(pending),
     onOverflow(maxBytes) {
       logToAdmins(
         `${CONFIG.LOG_PREFIX.ERROR} ID:${session.id} [LINE BUFFER OVERFLOW] exceeded ${maxBytes} bytes, closing connection ${session.addr}`,
@@ -634,8 +654,8 @@ function isMainModule() {
   if (isSameFile(process.argv[1], currentFile)) {
     return true;
   }
-  // PM2 以 ProcessContainer wrapper（如 ProcessContainerForkBun.js）啟動時，
-  // process.argv[1] 指向 wrapper，實際入口路徑位於 process.env.pm_exec_path
+  // When launched via a PM2 ProcessContainer wrapper (e.g., ProcessContainerForkBun.js),
+  // process.argv[1] points to the wrapper while process.env.pm_exec_path holds the real entry script
   if (
     process.argv[1] &&
     /^ProcessContainer/i.test(path.basename(process.argv[1])) &&
