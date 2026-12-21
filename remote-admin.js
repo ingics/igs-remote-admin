@@ -620,16 +620,30 @@ export {
   processAdminCommand,
 };
 
-function isMainModule() {
-  if (!process.argv[1]) return false;
+function isSameFile(fileA, fileB) {
+  if (!fileA || !fileB) return false;
   try {
-    return (
-      fs.realpathSync(process.argv[1]) ===
-      fs.realpathSync(fileURLToPath(import.meta.url))
-    );
+    return fs.realpathSync(fileA) === fs.realpathSync(fileB);
   } catch {
-    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+    return path.resolve(fileA) === path.resolve(fileB);
   }
+}
+
+function isMainModule() {
+  const currentFile = fileURLToPath(import.meta.url);
+  if (isSameFile(process.argv[1], currentFile)) {
+    return true;
+  }
+  // PM2 以 ProcessContainer wrapper（如 ProcessContainerForkBun.js）啟動時，
+  // process.argv[1] 指向 wrapper，實際入口路徑位於 process.env.pm_exec_path
+  if (
+    process.argv[1] &&
+    /^ProcessContainer/i.test(path.basename(process.argv[1])) &&
+    isSameFile(process.env.pm_exec_path, currentFile)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 // --- Start the server ---
