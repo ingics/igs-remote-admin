@@ -569,6 +569,7 @@
           <span class="spec-badge"><span class="dot dot-warn"></span>10s Login Window</span>
           <span class="spec-badge"><span class="dot dot-warn"></span>120s Idle Keep-Alive</span>
           <span class="spec-badge"><span class="dot dot-cli"></span>Multi-Gateway Console</span>
+          <span class="spec-badge"><span class="dot dot-warn"></span>Instant HTTP Probe Drop</span>
         </div>
       </div>
     </header>
@@ -682,16 +683,16 @@
           <!-- Center User-Facing Capabilities -->
           <g class="svg-node" data-nodes="rc-tcp rc-tls">
             <rect x="384" y="76" width="148" height="70" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
-            <text x="458" y="97" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">Device Onboarding</text>
-            <text x="458" y="114" font-size="9.5" fill="#475569" text-anchor="middle">10s MAC verification</text>
-            <text x="458" y="129" font-size="9.5" fill="#b45309" text-anchor="middle">Auto-sends SYS / SYS DBG</text>
+            <text x="458" y="96" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">Device Onboarding</text>
+            <text x="458" y="111" font-size="9" fill="#475569" text-anchor="middle">10s MAC check · SYS / SYS DBG</text>
+            <text x="458" y="126" font-size="8.8" fill="#b45309" text-anchor="middle">Drops HTTP probes ([HTTP DROP])</text>
           </g>
 
           <g class="svg-node" data-nodes="admin-tcp admin-tls">
             <rect x="548" y="76" width="148" height="70" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
-            <text x="622" y="97" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">Admin Access</text>
-            <text x="622" y="114" font-size="9.5" fill="#475569" text-anchor="middle">Remote CLI sessions</text>
-            <text x="622" y="129" font-size="9.5" fill="#475569" text-anchor="middle">Multiple admins supported</text>
+            <text x="622" y="96" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">Admin Access</text>
+            <text x="622" y="111" font-size="9" fill="#475569" text-anchor="middle">Multi-admin CLI sessions</text>
+            <text x="622" y="126" font-size="8.8" fill="#b45309" text-anchor="middle">Drops HTTP probes ([HTTP DROP])</text>
           </g>
 
           <g class="svg-node" data-nodes="rc-tcp rc-tls admin-tcp admin-tls local-cli">
@@ -835,7 +836,7 @@
       </div>
 
       <div class="path-detail" id="pathDetail">
-        Showing all connections. Gateways connect to port <code>5000</code> (TCP) or <code>5040</code> (TLS); operators monitor logs and send commands from port <code>5001</code> (TCP), <code>5041</code> (TLS), or directly inside the server terminal.
+        Showing all connections. Gateways connect to port <code>5000</code> (TCP) or <code>5040</code> (TLS); operators monitor logs and send commands from port <code>5001</code> (TCP), <code>5041</code> (TLS), or directly inside the server terminal. HTTP scanner probes on any TCP/TLS port are dropped immediately (<code>[HTTP DROP]</code>).
       </div>
 
     </section>
@@ -863,7 +864,7 @@
           <div class="stage-body">
             The gateway reports its MAC address (recognized with or without a trailing newline). Once accepted, the server logs <code>[MAC]</code>.
           </div>
-          <div class="stage-fail">No MAC → "Not Valid" &amp; closed</div>
+          <div class="stage-fail">No MAC → "Not Valid" &amp; closed<br />HTTP probe → instant [HTTP DROP]</div>
         </div>
 
         <div class="stage-card s-handshake">
@@ -1007,7 +1008,7 @@
   <script>
     // --- 1. Interactive Connection Diagram Highlighter ---
     const pathDescriptions = {
-      all: 'Showing all connections. Gateways connect to port <code>5000</code> (TCP) or <code>5040</code> (TLS); operators monitor logs and send commands from port <code>5001</code> (TCP), <code>5041</code> (TLS), or directly inside the server terminal.',
+      all: 'Showing all connections. Gateways connect to port <code>5000</code> (TCP) or <code>5040</code> (TLS); operators monitor logs and send commands from port <code>5001</code> (TCP), <code>5041</code> (TLS), or directly inside the server terminal. HTTP scanner probes on any TCP/TLS port are dropped immediately (<code>[HTTP DROP]</code>).',
       "rc-tcp": '<strong>Device TCP :5000</strong> &mdash; Configure <code>RCHOST=&lt;server-ip&gt;</code> and <code>RCPORT=5000</code> on your iGS03 gateway. Best for trusted LANs and lab testing.',
       "rc-tls": '<strong>Device TLS :5040</strong> &mdash; Configure <code>RCHOST=&lt;server-ip&gt;</code> and <code>RCPORT=5040</code> with TLS enabled on your iGS03 gateway. Uses the certificate in <code>tls/server.crt</code>.',
       "admin-tcp": '<strong>Admin TCP :5001</strong> &mdash; Connect from any terminal using <code>nc &lt;server-ip&gt; 5001</code> or <code>telnet &lt;server-ip&gt; 5001</code> to watch live logs and send commands.',
