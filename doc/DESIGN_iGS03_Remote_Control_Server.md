@@ -61,6 +61,7 @@
 - **Login Validation**: `10000ms` (10 seconds; closes with `Not Valid\n` if MAC address is not received)
 - **Keep-Alive**: `120,000ms` (Idle timeout; closes with `Idle Timeout\n`)
 - **HTTP Probe Protection**: Incoming HTTP request lines (`GET`, `POST`, `HEAD`, `PUT`, `DELETE`, `OPTIONS`, `PATCH`, `CONNECT`, `PRI` with `HTTP/x.x`) on any device port (`5000`/`5040`, pre-MAC) or admin port (`5001`/`5041`) are immediately logged as `[HTTP DROP]` and disconnected without logging headers or waiting for the 10-second timer.
+- **Binary Probe Protection & Output Guard**: Decoded UTF-8 streams allow printable ASCII, valid multi-byte UTF-8, and `\t`/`\r`/`\n`, while flagging ASCII control characters (`0x00–0x08`, `0x0B–0x0C`, `0x0E–0x1F`, `0x7F`), C1 controls (`U+0080–U+009F`), and invalid UTF-8 (`U+FFFD`, including EOF-truncated bytes on `end` flush). Unauthenticated device connections (`5000`/`5040`, pre-MAC) and admin connections (`5001`/`5041`) immediately log `[BINARY DROP]` with a byte count (without raw bytes) and destroy the socket; authenticated device sessions remain connected while suppressing binary lines as `[MGS LINE][<id>][<token>] <binary omitted: <N> bytes>` and skipping metadata regex parsing for those lines.
 - **Line Buffer Limit**: `65536` bytes (64 KiB) maximum per line on TCP/TLS streams; oversized lines log `[LINE BUFFER OVERFLOW]` and close the connection.
 
 ### Authentication
@@ -78,6 +79,7 @@
 - Case-insensitive command processing with support for decimal and hexadecimal session IDs and colon, hyphen, or 12-hex MAC formats.
 - Unterminated login MAC flush (accepts 17-char `XX:XX:XX:XX:XX:XX` or 12-char hex MACs without a trailing newline).
 - Immediate HTTP probe dropping (`[HTTP DROP]`) on non-HTTP device and admin TCP/TLS ports.
+- UTF-8-aware binary probe dropping (`[BINARY DROP]`) on unauthenticated RC and admin ports, plus safe `<binary omitted: N bytes>` line suppression for authenticated RC sessions.
 - 64 KiB line buffer overflow protection and hardened disconnect handling (Node.js / Bun / PM2 compatible).
 - Self-contained ESM package (`TLS_KEY_PATH` / `TLS_CERT_PATH` default to `tls/server.{key,crt}` next to `remote-admin.js`).
 

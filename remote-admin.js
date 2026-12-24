@@ -78,6 +78,7 @@ const CONFIG = {
     CONN: "[CONN]",
     DEV_NOT_VALID: "[DEV NOT VALID]",
     HTTP_DROP: "[HTTP DROP]",
+    BINARY_DROP: "[BINARY DROP]",
     MSG_LINE: "[MGS LINE]",
     MAC: "[MAC]",
     ERROR: "[ERROR]",
@@ -116,6 +117,9 @@ const UNTERMINATED_LOGIN_MAC_PATTERN =
 // Detect HTTP request lines (HTTP/1.0, 1.1, 2.0) sent by scanners to non-HTTP TCP/TLS ports
 const HTTP_REQUEST_LINE_PATTERN =
   /^(?:GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH|CONNECT|PRI)\s+\S+\s+HTTP\/\d(?:\.\d)?$/i;
+// Detect control characters (excluding \t, \n, \r) and invalid UTF-8 replacement char U+FFFD to prevent binary probes from polluting logs
+const BINARY_CHAR_PATTERN =
+  /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F\uFFFD]/;
 const DEVICE_FIELD_PATTERNS = [
   ["fwVer", /FIRMWARE_VERSION=(.+)/],
   ["bleMac", /BLE_MAC=(.+)/],
@@ -142,6 +146,10 @@ function isHttpRequestLine(line) {
   return (
     typeof line === "string" && HTTP_REQUEST_LINE_PATTERN.test(line.trim())
   );
+}
+
+function containsBinary(text) {
+  return typeof text === "string" && BINARY_CHAR_PATTERN.test(text);
 }
 
 function isSocketWritable(socket) {
@@ -172,7 +180,7 @@ function safeWrite(socket, data, onError) {
 // Buffer TCP stream and split by newline instead of readline to avoid Bun EPIPE/ECONNRESET on abrupt remote disconnect
 function createLineBuffer(
   onLine,
-  { maxBytes = 65536, onOverflow, onError, shouldFlushPartial } = {},
+  { maxBytes = 65536, onOverflow, onError, shouldFlushPartial, onBinary } = {},
 ) {
   const decoder = new StringDecoder("utf8");
   let buffer = "";
@@ -186,6 +194,17 @@ function createLineBuffer(
     const shouldStop = onOverflow ? onOverflow(maxBytes) === true : false;
     stopped = shouldStop;
     discarding = !shouldStop && !terminated;
+    return shouldStop;
+  };
+
+  const triggerBinary = (byteLength) => {
+    if (!onBinary) return false;
+    const shouldStop = onBinary(byteLength) === true;
+    if (shouldStop) {
+      stopped = true;
+      discarding = false;
+      buffer = "";
+    }
     return shouldStop;
   };
 
@@ -233,12 +252,35 @@ function createLineBuffer(
   return {
     feed(chunk) {
       if (stopped || !chunk) return;
-      buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
+      const chunkByteLength =
+        typeof chunk === "string"
+          ? Buffer.byteLength(chunk, "utf8")
+          : chunk.length;
+      const decoded = typeof chunk === "string" ? chunk : decoder.write(chunk);
+      if (
+        onBinary &&
+        containsBinary(decoded) &&
+        triggerBinary(Buffer.byteLength(buffer, "utf8") + chunkByteLength)
+      ) {
+        return;
+      }
+      buffer += decoded;
       drain();
     },
     flush() {
       if (stopped) return;
-      buffer += decoder.end();
+      const trailing = decoder.end();
+      if (
+        onBinary &&
+        containsBinary(trailing) &&
+        triggerBinary(
+          Buffer.byteLength(buffer, "utf8") +
+            Buffer.byteLength(trailing, "utf8"),
+        )
+      ) {
+        return;
+      }
+      buffer += trailing;
       drain();
       if (!stopped && !discarding && buffer) emitLine(buffer);
       buffer = "";
@@ -360,6 +402,15 @@ function handleRemoteConnection(socket) {
   };
 
   const handleRemoteLine = (rawLine) => {
+    // Check before trim() because trim() strips \x0B and \x0C, which would bypass binary detection
+    if (containsBinary(rawLine)) {
+      const byteLength = Buffer.byteLength(rawLine, "utf8");
+      logToAdmins(
+        `${CONFIG.LOG_PREFIX.MSG_LINE}[${session.id}][${session.token}] <binary omitted: ${byteLength} bytes>`,
+      );
+      return;
+    }
+
     const line = rawLine.trim();
     if (!line) return;
 
@@ -399,6 +450,18 @@ function handleRemoteConnection(socket) {
     shouldFlushPartial: (pending) =>
       session.mac === CONFIG.SESSION_DEFAULTS.MAC &&
       UNTERMINATED_LOGIN_MAC_PATTERN.test(pending),
+    onBinary(byteLength) {
+      if (session.mac !== CONFIG.SESSION_DEFAULTS.MAC) {
+        return false;
+      }
+      remoteLineBuffer.stop();
+      clearTimeout(validationTimeout);
+      logToAdmins(
+        `${CONFIG.LOG_PREFIX.BINARY_DROP} ID:${session.id} ${session.addr} (${byteLength} bytes)`,
+      );
+      socket.destroy();
+      return true;
+    },
     onOverflow(maxBytes) {
       logToAdmins(
         `${CONFIG.LOG_PREFIX.ERROR} ID:${session.id} [LINE BUFFER OVERFLOW] exceeded ${maxBytes} bytes, closing connection ${session.addr}`,
@@ -474,6 +537,15 @@ function handleAdminConnection(socket) {
       }
     },
     {
+      onBinary(byteLength) {
+        adminLineBuffer.stop();
+        removeAdmin(admin);
+        logToAdmins(
+          `${CONFIG.LOG_PREFIX.BINARY_DROP} ADMIN ${admin.addr} (${byteLength} bytes)`,
+        );
+        socket.destroy();
+        return true;
+      },
       onOverflow(maxBytes) {
         logToAdmins(
           `${CONFIG.LOG_PREFIX.ADMIN_ERROR} [LINE BUFFER OVERFLOW] exceeded ${maxBytes} bytes, closing connection ${admin.addr}`,
@@ -671,6 +743,7 @@ export {
   state,
   createLineBuffer,
   isHttpRequestLine,
+  containsBinary,
   isSocketWritable,
   safeWrite,
   normalizeMac,

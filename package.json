@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node remote-admin.js",
     "test": "node remote-admin.test.js",
+    "test:unit": "node --test remote-admin.unit.test.js",
     "test:integration": "node remote-admin.spec.js",
     "certs": "./generate-certs.sh"
   },
