@@ -1,6 +1,6 @@
 # iGS03 Remote Control Server - BLE Gateway Test Lab
 
-A Node.js server for managing iGS03 remote device connections with admin control capabilities. This project implements the [iGS03 Remote Control Server Design](./DESIGN_iGS03_Remote_Control_Server.md).
+A Node.js server for managing iGS03 remote device connections with admin control capabilities. This project implements the [iGS03 Remote Control Server Design](./doc/DESIGN_iGS03_Remote_Control_Server.md) (see also the [Operator Guide](./doc/show-me-igs-remote-admin.html)).
 
 ## Features
 
@@ -9,6 +9,7 @@ A Node.js server for managing iGS03 remote device connections with admin control
 - **Device Management**: Connect, monitor, and manage BLE devices.
 - **Admin Commands**: Interactive CLI to send commands to devices, list sessions, and manage connections.
 - **Session Tracking**: Track connected devices with uptime, firmware versions, and MAC addresses.
+- **Probe Protection & Output Guard**: Immediately drops HTTP probes (`[HTTP DROP]`) and unauthenticated binary probes (`[BINARY DROP]`, UTF-8-aware) on TCP/TLS ports, and suppresses unexpected binary lines on authenticated device sessions (`<binary omitted: N bytes>`).
 - **Secure by Default**: Built-in TLS support for production-ready environments.
 
 ---
@@ -107,9 +108,19 @@ drop 1001
 ## Protocol Flow
 
 1. **Connection**: Device connects to port 5000/5040.
-2. **Identification**: Device must send its MAC address within **5 seconds** (Login Validation Timeout).
+2. **Identification**: Device must send its MAC address within **10 seconds** (Login Validation Timeout; unterminated 17-char or 12-hex MACs without a trailing newline are accepted immediately).
 3. **Initialization**: Upon valid MAC, server responds with `SYS \n` and `SYS DBG \n`.
 4. **Maintenance**: Connection remains open with a **120s** Keep-alive/Idle timeout.
+
+---
+
+## Testing
+
+```bash
+npm run test:unit        # Unit tests (node --test remote-admin.unit.test.js)
+npm test                 # Legacy test suite (requires running server)
+npm run test:integration # Integration tests (requires running server)
+```
 
 ---
 
@@ -117,13 +128,17 @@ drop 1001
 
 ```
 .
-├── remote-admin.js             # Main server script
-├── DESIGN_iGS03_Remote_Control_Server.md  # Detailed Design Spec
-├── remote-admin.test.js        # Unit tests
-├── remote-admin.spec.js        # Integration tests
-├── generate-certs.sh           # Certificate generation script
-├── tls/                        # Generated TLS certificates
-└── README.md                   # This file
+├── remote-admin.js              # Main server script
+├── doc/
+│   ├── DESIGN_iGS03_Remote_Control_Server.md  # Detailed Design Spec
+│   ├── show-me-igs-remote-admin.html          # Operator Guide
+│   └── [DESIGN] iGS01S Remote Control Server.pdf
+├── remote-admin.unit.test.js    # Unit tests (node:test)
+├── remote-admin.test.js         # Legacy test suite
+├── remote-admin.spec.js         # Integration tests
+├── generate-certs.sh            # Certificate generation script
+├── tls/                         # Generated TLS certificates
+└── README.md                    # This file
 ```
 
 ## Development
